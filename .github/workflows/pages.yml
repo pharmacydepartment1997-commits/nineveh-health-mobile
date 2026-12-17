@@ -1,0 +1,65 @@
+name: Deploy Mobile PWA to GitHub Pages
+
+on:
+  push:
+    branches: ["main"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: "pages"
+  cancel-in-progress: true
+
+jobs:
+  build-and-deploy:
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout mobile static site
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - name: Assemble _site artifact and inject runtime config
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_ANON_KEY: ${{ secrets.SUPABASE_ANON_KEY }}
+        run: |
+          set -euo pipefail
+          rm -rf _site
+          mkdir -p _site/assets
+          cp index.html mobile.html 404.html mobile.js mobile-manifest.json mobile-sw.js .nojekyll _site/
+          cp assets/icon-192.png assets/icon-512.png assets/logo.svg _site/assets/
+          node -e '
+            const fs = require("fs");
+            const url = String(process.env.SUPABASE_URL || "").trim().replace(/\/+$/, "");
+            const anonKey = String(process.env.SUPABASE_ANON_KEY || "").trim();
+            if (!/^https:\/\//i.test(url) || anonKey.length <= 20) {
+              console.error("Missing or invalid SUPABASE_URL / SUPABASE_ANON_KEY secrets.");
+              process.exit(1);
+            }
+            const cfg = { mode: "supabase", url, anonKey, standalone: true };
+            fs.writeFileSync("_site/mobile-config.json", JSON.stringify(cfg));
+            console.log("Generated _site/mobile-config.json (values hidden).");
+          '
+
+      - name: Configure Pages
+        uses: actions/configure-pages@v5
+
+      - name: Upload Pages artifact
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: "_site"
+
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4
