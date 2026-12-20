@@ -6,7 +6,73 @@
   const RUNTIME_CFG_KEY = 'nh_mobile_runtime_cfg_v1';
   const THEME_KEY = 'nh_mobile_theme';
   const SUMMARY_CACHE_KEY = 'nh_mobile_cached_summary_v1';
+  const INSTALL_DISMISS_KEY = 'nh_mobile_install_dismissed_v1';
+  const IDB_NAME = 'nh_mobile_idb_v1';
+  const IDB_STORE = 'kv';
   let runtimeConfig = null;
+  let deferredInstallPrompt = null;
+  let catalogNotice = '';
+
+  function safeGetLS(key) {
+    try { return localStorage.getItem(key); } catch (e) { return null; }
+  }
+  function safeSetLS(key, val) {
+    try { localStorage.setItem(key, val); } catch (e) {}
+  }
+  function safeRemoveLS(key) {
+    try { localStorage.removeItem(key); } catch (e) {}
+  }
+
+  function openMobileIdb() {
+    return new Promise((resolve) => {
+      if (typeof indexedDB === 'undefined') { resolve(null); return; }
+      try {
+        const req = indexedDB.open(IDB_NAME, 1);
+        req.onupgradeneeded = () => {
+          const db = req.result;
+          if (db && !db.objectStoreNames.contains(IDB_STORE)) {
+            db.createObjectStore(IDB_STORE);
+          }
+        };
+        req.onsuccess = () => resolve(req.result || null);
+        req.onerror = () => resolve(null);
+      } catch (e) {
+        resolve(null);
+      }
+    });
+  }
+
+  async function idbPut(key, val) {
+    const db = await openMobileIdb();
+    if (!db) return false;
+    return new Promise((resolve) => {
+      try {
+        const tx = db.transaction(IDB_STORE, 'readwrite');
+        tx.objectStore(IDB_STORE).put(val, key);
+        tx.oncomplete = () => { try { db.close(); } catch (e) {} resolve(true); };
+        tx.onerror = () => { try { db.close(); } catch (e) {} resolve(false); };
+      } catch (e) {
+        try { db.close(); } catch (err) {}
+        resolve(false);
+      }
+    });
+  }
+
+  async function idbGet(key) {
+    const db = await openMobileIdb();
+    if (!db) return null;
+    return new Promise((resolve) => {
+      try {
+        const tx = db.transaction(IDB_STORE, 'readonly');
+        const req = tx.objectStore(IDB_STORE).get(key);
+        req.onsuccess = () => { try { db.close(); } catch (e) {} resolve(req.result || null); };
+        req.onerror = () => { try { db.close(); } catch (e) {} resolve(null); };
+      } catch (e) {
+        try { db.close(); } catch (err) {}
+        resolve(null);
+      }
+    });
+  }
   const CAT_LABELS = {
     all: 'الكل',
     medicines: 'الأدوية',
@@ -292,7 +358,7 @@
 
   function getStoredConfig() {
     try {
-      const raw = localStorage.getItem(SB_CFG_KEY);
+      const raw = safeGetLS(SB_CFG_KEY);
       if (!raw) return { mode: 'auto', url: '', anonKey: '' };
       const parsed = JSON.parse(raw);
       return {
@@ -311,7 +377,7 @@
       url: String(cfg.url || '').trim().replace(/\/+$/, ''),
       anonKey: String(cfg.anonKey || '').trim()
     };
-    localStorage.setItem(SB_CFG_KEY, JSON.stringify(clean));
+    safeSetLS(SB_CFG_KEY, JSON.stringify(clean));
     return clean;
   }
 
@@ -328,7 +394,7 @@
     const globalCfg = normalizeRuntimeConfig(window.NH_MOBILE_CONFIG);
     if (globalCfg) {
       runtimeConfig = globalCfg;
-      try { localStorage.setItem(RUNTIME_CFG_KEY, JSON.stringify(runtimeConfig)); } catch (e) {}
+      safeSetLS(RUNTIME_CFG_KEY, JSON.stringify(runtimeConfig));
       return runtimeConfig;
     }
 
@@ -341,14 +407,14 @@
         const valid = normalizeRuntimeConfig(data);
         if (valid) {
           runtimeConfig = valid;
-          try { localStorage.setItem(RUNTIME_CFG_KEY, JSON.stringify(runtimeConfig)); } catch (e) {}
+          safeSetLS(RUNTIME_CFG_KEY, JSON.stringify(runtimeConfig));
           return runtimeConfig;
         }
       }
     } catch (e) {
       if (!/^(localhost|127\.0\.0\.1)$/i.test(window.location.hostname || '')) {
         try {
-          const cached = JSON.parse(localStorage.getItem(RUNTIME_CFG_KEY) || 'null');
+          const cached = JSON.parse(safeGetLS(RUNTIME_CFG_KEY) || 'null');
           const valid = normalizeRuntimeConfig(cached);
           if (valid) {
             runtimeConfig = valid;
@@ -361,10 +427,7 @@
   }
 
   function getEffectiveConfig() {
-    let hasOverride = false;
-    try {
-      hasOverride = localStorage.getItem(SB_CFG_KEY) !== null;
-    } catch (e) {}
+    const hasOverride = safeGetLS(SB_CFG_KEY) !== null;
     if (hasOverride) {
       const stored = getStoredConfig();
       return {
@@ -387,18 +450,16 @@
 
   // Bug 8 Fix: Local summary offline cache
   function saveCachedSummary(payload, source) {
-    try {
-      localStorage.setItem(SUMMARY_CACHE_KEY, JSON.stringify({
-        savedAt: Date.now(),
-        source: String(source || ''),
-        payload
-      }));
-    } catch (e) {}
+    safeSetLS(SUMMARY_CACHE_KEY, JSON.stringify({
+      savedAt: Date.now(),
+      source: String(source || ''),
+      payload
+    }));
   }
 
   function readCachedSummary() {
     try {
-      const raw = localStorage.getItem(SUMMARY_CACHE_KEY);
+      const raw = safeGetLS(SUMMARY_CACHE_KEY);
       if (!raw) return null;
       const parsed = JSON.parse(raw);
       if (parsed && parsed.payload && parsed.payload.kpisByYear) return parsed;
@@ -562,38 +623,92 @@
     };
   }
 
+  async function decodeCatalogPayload(pl) {
+    if (!pl) return null;
+    if (pl._encoding === 'gzip_base64_v1' && pl.data) {
+      if (typeof DecompressionStream === 'undefined') {
+        catalogNotice = 'المتصفح لا يدعم فك ضغط الفهرس الكامل (يُعرض الملخص فقط). يُنصح بتحديث النظام إلى iOS 16.4 أو أحدث.';
+        return null;
+      }
+      const decoded = await decompressGzipBase64(pl.data);
+      if (decoded && Array.isArray(decoded.items)) {
+        return decoded.items.map(expandCompactCatalogItem).filter(Boolean);
+      }
+      return null;
+    }
+    if (Array.isArray(pl.items)) {
+      return pl.items.map(expandCompactCatalogItem).filter(Boolean);
+    }
+    return null;
+  }
+
+  async function loadCachedCatalogFromIdb() {
+    try {
+      const saved = await idbGet('mobile_catalog');
+      if (saved && saved.payload) {
+        const items = await decodeCatalogPayload(saved.payload);
+        if (items && items.length) {
+          state.catalog = items;
+          state.catalogLoaded = true;
+          return true;
+        }
+      }
+    } catch (e) {}
+    return false;
+  }
+
+  function refreshActiveDetailFromCatalog() {
+    const ov = document.getElementById('mob-detail-overlay');
+    if (!ov || ov.classList.contains('hidden') || !state.detailItem) return;
+    const src = getClientCatalogSource();
+    if (!src.length) return;
+    const targetKey = getMaterialKey(state.detailItem);
+    const hit = src.find((c) => getMaterialKey(c) === targetKey);
+    if (hit) {
+      state.detailItem = Object.assign({}, state.detailItem, hit);
+      renderDetailBody();
+    }
+  }
+
   async function ensureCatalogLoaded() {
     if (state.catalogLoaded || state.catalogLoading) return;
     if (state.source === 'server') return; // local server uses paginated endpoints directly
     const cfg = getEffectiveConfig();
     if (state.source !== 'supabase' || !cfg.url || !cfg.anonKey) {
-      if (state.summary && Array.isArray(state.summary.activeMaterials)) {
+      const fromIdb = await loadCachedCatalogFromIdb();
+      if (!fromIdb && state.summary && Array.isArray(state.summary.activeMaterials)) {
         state.catalog = state.summary.activeMaterials.slice();
         state.catalogLoaded = true;
       }
       return;
     }
     state.catalogLoading = true;
+    catalogNotice = '';
+    if (state.tab === 'home') renderHomeCoverageListOnly();
     try {
       const row = await supabaseReadView(cfg, 'mobile_catalog');
       const pl = row && row.payload;
-      if (pl && pl._encoding === 'gzip_base64_v1' && pl.data) {
-        const decoded = await decompressGzipBase64(pl.data);
-        if (decoded && Array.isArray(decoded.items)) {
-          state.catalog = decoded.items.map(expandCompactCatalogItem).filter(Boolean);
+      const items = await decodeCatalogPayload(pl);
+      if (items && items.length) {
+        state.catalog = items;
+        state.catalogLoaded = true;
+        idbPut('mobile_catalog', { savedAt: Date.now(), payload: pl }).catch(() => {});
+      } else {
+        const fromIdb = await loadCachedCatalogFromIdb();
+        if (!fromIdb && state.summary && Array.isArray(state.summary.activeMaterials)) {
+          state.catalog = state.summary.activeMaterials.slice();
           state.catalogLoaded = true;
         }
-      } else if (pl && Array.isArray(pl.items)) {
-        state.catalog = pl.items.map(expandCompactCatalogItem).filter(Boolean);
-        state.catalogLoaded = true;
       }
     } catch (e) {
-      if (state.summary && Array.isArray(state.summary.activeMaterials)) {
+      const fromIdb = await loadCachedCatalogFromIdb();
+      if (!fromIdb && state.summary && Array.isArray(state.summary.activeMaterials)) {
         state.catalog = state.summary.activeMaterials.slice();
         state.catalogLoaded = true;
       }
     } finally {
       state.catalogLoading = false;
+      refreshActiveDetailFromCatalog();
       if (state.tab === 'home') {
         loadHomeCoverage(false, true);
       } else if (state.tab === 'alerts') {
@@ -606,6 +721,7 @@
   }
 
   async function loadSummary() {
+    if (state.loading) return;
     const cfg = getEffectiveConfig();
     state.loading = true;
     state.error = '';
@@ -673,11 +789,14 @@
       if (!curHasItems) {
         state.year = pickDefaultYear();
       }
-      state.catalog = null;
-      state.catalogLoaded = false;
-
-      if (state.source === 'supabase' && !state.offlineCache) {
-        ensureCatalogLoaded();
+      if (!state.offlineCache) {
+        state.catalog = null;
+        state.catalogLoaded = false;
+        if (state.source === 'supabase') {
+          ensureCatalogLoaded();
+        }
+      } else if (!state.catalog || !state.catalog.length) {
+        await loadCachedCatalogFromIdb();
       }
     }
 
@@ -1078,8 +1197,51 @@
     if (lastEl && state.summary && state.summary.meta) {
       const ts = Number(state.summary.meta.lastSyncedAt) || 0;
       const bStr = ts ? fmtBaghdadTime(ts) : (state.summary.meta.baghdadTime || '');
-      lastEl.textContent = bStr ? ('آخر مزامنة: ' + bStr) : '';
+      const isStale = !state.offlineCache && !state.error && ts > 0 && (Date.now() - ts) > 24 * 3600 * 1000;
+      lastEl.textContent = bStr
+        ? (`آخر مزامنة: ${bStr}${isStale ? ' (متأخر عن 24 ساعة)' : ''}`)
+        : '';
+      lastEl.style.color = isStale ? '#fde68a' : '';
     }
+  }
+
+  function isStandaloneDisplay() {
+    try {
+      return (window.matchMedia && window.matchMedia('(display-mode: standalone)').matches)
+        || window.navigator.standalone === true;
+    } catch (e) {
+      return false;
+    }
+  }
+
+  function isIosBrowser() {
+    const ua = String((navigator && navigator.userAgent) || '');
+    return /iphone|ipad|ipod/i.test(ua);
+  }
+
+  function renderInstallBanner() {
+    if (isStandaloneDisplay()) return '';
+    if (safeGetLS(INSTALL_DISMISS_KEY) === '1') return '';
+    if (deferredInstallPrompt) {
+      return `
+        <div class="offline-banner" id="mob-install-banner" style="background:var(--info-soft);color:var(--info);border-color:rgba(37,99,235,0.3);">
+          <span>📲 ثبّت تطبيق المتابعة على الشاشة الرئيسية لفتح أسرع بدون متصفح.</span>
+          <div style="display:flex;gap:6px;">
+            <button type="button" class="detail-btn" id="mob-install-btn">تثبيت الآن</button>
+            <button type="button" class="share-btn" id="mob-install-dismiss" aria-label="إخفاء">لاحقاً</button>
+          </div>
+        </div>
+      `;
+    }
+    if (isIosBrowser()) {
+      return `
+        <div class="offline-banner" id="mob-install-banner" style="background:var(--info-soft);color:var(--info);border-color:rgba(37,99,235,0.3);">
+          <span>📲 على iPhone/iPad: اضغط زر <b>مشاركة</b> ثم <b>إضافة إلى الشاشة الرئيسية</b> لتثبيته كتطبيق.</span>
+          <button type="button" class="share-btn" id="mob-install-dismiss" aria-label="إخفاء">إغلاق</button>
+        </div>
+      `;
+    }
+    return '';
   }
 
   function renderFilterControls() {
@@ -1167,6 +1329,7 @@
 
     return `
       ${renderOfflineBanner()}
+      ${renderInstallBanner()}
       ${renderFilterControls()}
 
       <section class="home-panel" id="mob-panel-recent30" aria-label="آخر المواد المستلمة خلال 30 يوماً">
@@ -1195,7 +1358,7 @@
           <div class="panel-tools">
             <div class="search-wrap">
               <input type="search" id="mob-home-search-input" class="search-input" placeholder="ابحث باسم المادة أو الرمز الوطني أو كيماديا..." value="${escapeHtml(state.homeCovQuery)}" autocomplete="off">
-              ${state.homeCovQuery ? '<button type="button" class="search-clear-btn" id="mob-home-search-clear" aria-label="مسح البحث">×</button>' : ''}
+              <button type="button" class="search-clear-btn${state.homeCovQuery ? '' : ' hidden'}" id="mob-home-search-clear" aria-label="مسح البحث">×</button>
             </div>
             <select class="select-sm" id="mob-home-sort-select" aria-label="ترتيب المواد">
               <option value="coverage_desc"${state.homeCovSort === 'coverage_desc' ? ' selected' : ''}>التغطية: الأعلى ← الأقل</option>
@@ -1246,18 +1409,22 @@
   function renderHomeCoverageListOnly() {
     const listEl = document.getElementById('mob-home-coverage-list');
     const countEl = document.getElementById('mob-home-cov-count');
-    if (countEl) countEl.textContent = `${fmtNum(state.homeCovTotal)} مادة`;
+    if (countEl) countEl.textContent = state.catalogLoading ? `جاري تحميل الفهرس...` : `${fmtNum(state.homeCovTotal)} مادة`;
     if (!listEl) return;
 
+    const hintBanner = state.catalogLoading
+      ? '<div class="sub-item" style="text-align:center;color:var(--muted);margin-bottom:8px;">جاري تحميل الفهرس الكامل من السحابة...</div>'
+      : (catalogNotice ? `<div class="sub-item" style="color:var(--warn);margin-bottom:8px;">⚠ ${escapeHtml(catalogNotice)}</div>` : '');
+
     if (state.homeCovLoading && !state.homeCovItems.length) {
-      listEl.innerHTML = '<div class="empty-state">جاري تحميل نسب التغطية...</div>';
+      listEl.innerHTML = hintBanner + '<div class="empty-state">جاري تحميل نسب التغطية...</div>';
       return;
     }
     if (!state.homeCovItems.length) {
-      listEl.innerHTML = '<div class="empty-state">لا توجد مواد مطابقة للبحث أو التصفية.</div>';
+      listEl.innerHTML = hintBanner + '<div class="empty-state">لا توجد مواد مطابقة للبحث أو التصفية.</div>';
       return;
     }
-    listEl.innerHTML = state.homeCovItems.map(renderCoverageRowHtml).join('') + (
+    listEl.innerHTML = hintBanner + state.homeCovItems.map(renderCoverageRowHtml).join('') + (
       state.homeCovHasMore
         ? `<button type="button" class="btn btn-secondary btn-block" id="mob-home-load-more">${state.homeCovLoading ? 'جاري التحميل...' : `عرض المزيد (${fmtNum(state.homeCovTotal - state.homeCovItems.length)} متبقية)`}</button>`
         : ''
@@ -1301,6 +1468,7 @@
 
     return `
       ${renderOfflineBanner()}
+      ${renderInstallBanner()}
       ${renderFilterControls()}
       <input type="search" id="mob-inst-search" class="search-input" placeholder="ابحث باسم المؤسسة أو المستشفى..." value="${escapeHtml(state.instSearchQuery)}" autocomplete="off">
       <div id="mob-inst-list-wrap"></div>
@@ -1367,6 +1535,11 @@
         state.instMatQuery = '';
         state.instMatItems = [];
         state.instMatOffset = 0;
+        try {
+          if (window.history && window.history.pushState) {
+            window.history.pushState({ mobInst: state.selectedInst }, '');
+          }
+        } catch (e) {}
         render();
         loadInstitutionDetail(state.selectedInst, false);
       };
@@ -1434,6 +1607,7 @@
 
     return `
       ${renderOfflineBanner()}
+      ${renderInstallBanner()}
       ${renderFilterControls()}
       <div class="kpi-grid">
         <div class="kpi-card"><div class="kpi-label">إجمالي المواد</div><div class="kpi-val">${fmtNum(kpi.totalItems)}</div><div class="kpi-sub">المعتمد: ${fmtNum(kpi.totalApprovedNeed)}</div></div>
@@ -1555,6 +1729,7 @@
 
     return `
       ${renderOfflineBanner()}
+      ${renderInstallBanner()}
       ${renderFilterControls()}
       <div class="kpi-grid">
         <div class="kpi-card"><div class="kpi-label">منتهية الصلاحية</div><div class="kpi-val c-err">${fmtNum(expiredLots.length)}</div></div>
@@ -1674,9 +1849,17 @@
     const baseItem = detailRegistry.get(refKey);
     if (!baseItem) return;
     const ov = document.getElementById('mob-detail-overlay');
+    const wasHidden = ov && ov.classList.contains('hidden');
     state.detailItem = Object.assign({}, baseItem);
     state.detailLoading = false;
     if (ov) ov.classList.remove('hidden');
+    if (wasHidden) {
+      try {
+        if (window.history && window.history.pushState) {
+          window.history.pushState({ mobOverlay: 'detail' }, '');
+        }
+      } catch (e) {}
+    }
     renderDetailBody();
 
     const targetKey = getMaterialKey(baseItem);
@@ -1720,9 +1903,13 @@
     }
   }
 
-  function closeMaterialDetail() {
+  function closeMaterialDetail(fromPopState) {
     const ov = document.getElementById('mob-detail-overlay');
-    if (ov) ov.classList.add('hidden');
+    if (!ov || ov.classList.contains('hidden')) return;
+    ov.classList.add('hidden');
+    if (!fromPopState && window.history && window.history.state && window.history.state.mobOverlay === 'detail') {
+      try { window.history.back(); } catch (e) {}
+    }
   }
 
   function bindDetailButtons(root) {
@@ -1736,7 +1923,29 @@
 
   function bindDynamicEvents() {
     const offRetry = document.getElementById('mob-offline-retry');
-    if (offRetry) offRetry.onclick = loadSummary;
+    if (offRetry) offRetry.onclick = () => loadSummary();
+
+    const instInstallBtn = document.getElementById('mob-install-btn');
+    if (instInstallBtn) {
+      instInstallBtn.onclick = async () => {
+        if (!deferredInstallPrompt) return;
+        try {
+          deferredInstallPrompt.prompt();
+          await deferredInstallPrompt.userChoice;
+        } catch (e) {}
+        deferredInstallPrompt = null;
+        safeSetLS(INSTALL_DISMISS_KEY, '1');
+        render();
+      };
+    }
+    const instDismissBtn = document.getElementById('mob-install-dismiss');
+    if (instDismissBtn) {
+      instDismissBtn.onclick = () => {
+        safeSetLS(INSTALL_DISMISS_KEY, '1');
+        const b = document.getElementById('mob-install-banner');
+        if (b) b.remove();
+      };
+    }
 
     const yrSel = document.getElementById('mob-year-select');
     if (yrSel) {
@@ -1784,20 +1993,25 @@
 
     // Home Window 2 live search (ONLY updates list DOM to keep input focus!)
     const homeSearchInp = document.getElementById('mob-home-search-input');
+    const homeClear = document.getElementById('mob-home-search-clear');
     if (homeSearchInp) {
       homeSearchInp.addEventListener('input', () => {
         state.homeCovQuery = homeSearchInp.value;
         state.homeCovOffset = 0;
+        if (homeClear) homeClear.classList.toggle('hidden', !homeSearchInp.value);
         clearTimeout(homeSearchTimer);
         homeSearchTimer = setTimeout(() => loadHomeCoverage(false, true), 180);
       });
     }
-    const homeClear = document.getElementById('mob-home-search-clear');
     if (homeClear) {
       homeClear.onclick = () => {
         state.homeCovQuery = '';
         state.homeCovOffset = 0;
-        render();
+        if (homeSearchInp) {
+          homeSearchInp.value = '';
+          homeSearchInp.focus();
+        }
+        homeClear.classList.add('hidden');
         loadHomeCoverage(false, true);
       };
     }
@@ -1822,11 +2036,15 @@
     const instBack = document.getElementById('mob-inst-back-btn');
     if (instBack) {
       instBack.onclick = () => {
+        const hadPush = window.history && window.history.state && window.history.state.mobInst;
         state.selectedInst = '';
         state.instSummary = null;
         state.instMatQuery = '';
         render();
         loadInstitutionsList();
+        if (hadPush) {
+          try { window.history.back(); } catch (e) {}
+        }
       };
     }
     const instShare = document.getElementById('mob-inst-share-btn');
@@ -1918,6 +2136,7 @@
   function openSettings(hintMsg) {
     const cfg = getEffectiveConfig();
     const ov = document.getElementById('mob-settings-overlay');
+    const wasHidden = ov && ov.classList.contains('hidden');
     const modeSel = document.getElementById('mob-mode-select');
     const urlInp = document.getElementById('mob-sb-url');
     const keyInp = document.getElementById('mob-sb-key');
@@ -1939,23 +2158,75 @@
         : (cfg.fromPreset ? 'متصل تلقائياً بسحابة Supabase المُعدّة للنشر السحابي المستقل (قراءة فقط).' : '');
     }
     if (ov) ov.classList.remove('hidden');
+    if (wasHidden) {
+      try {
+        if (window.history && window.history.pushState) {
+          window.history.pushState({ mobOverlay: 'settings' }, '');
+        }
+      } catch (e) {}
+    }
   }
 
-  function closeSettings() {
+  function closeSettings(fromPopState) {
     const ov = document.getElementById('mob-settings-overlay');
-    if (ov) ov.classList.add('hidden');
+    if (!ov || ov.classList.contains('hidden')) return;
+    ov.classList.add('hidden');
+    if (!fromPopState && window.history && window.history.state && window.history.state.mobOverlay === 'settings') {
+      try { window.history.back(); } catch (e) {}
+    }
   }
 
   function applyTheme(dark) {
     document.documentElement.classList.toggle('dark', !!dark);
-    localStorage.setItem(THEME_KEY, dark ? 'dark' : 'light');
+    safeSetLS(THEME_KEY, dark ? 'dark' : 'light');
+    const metaTheme = document.querySelector('meta[name="theme-color"]');
+    if (metaTheme) metaTheme.setAttribute('content', dark ? '#020617' : '#0f2942');
   }
 
   async function init() {
-    const savedTheme = localStorage.getItem(THEME_KEY);
+    const savedTheme = safeGetLS(THEME_KEY);
     if (savedTheme === 'dark') applyTheme(true);
 
     const needsKeyPrompt = absorbHashConfig();
+
+    window.addEventListener('beforeinstallprompt', (e) => {
+      try { e.preventDefault(); } catch (err) {}
+      deferredInstallPrompt = e;
+      if (state.summary) render();
+    });
+
+    window.addEventListener('popstate', () => {
+      const detailOv = document.getElementById('mob-detail-overlay');
+      if (detailOv && !detailOv.classList.contains('hidden')) {
+        closeMaterialDetail(true);
+        return;
+      }
+      const settingsOv = document.getElementById('mob-settings-overlay');
+      if (settingsOv && !settingsOv.classList.contains('hidden')) {
+        closeSettings(true);
+        return;
+      }
+      if (state.tab === 'institutions' && state.selectedInst) {
+        state.selectedInst = '';
+        state.instSummary = null;
+        state.instMatQuery = '';
+        render();
+        loadInstitutionsList();
+      }
+    });
+
+    document.addEventListener('keydown', (e) => {
+      if (e.key !== 'Escape') return;
+      const detailOv = document.getElementById('mob-detail-overlay');
+      if (detailOv && !detailOv.classList.contains('hidden')) {
+        closeMaterialDetail(false);
+        return;
+      }
+      const settingsOv = document.getElementById('mob-settings-overlay');
+      if (settingsOv && !settingsOv.classList.contains('hidden')) {
+        closeSettings(false);
+      }
+    });
 
     document.querySelectorAll('.nav-btn').forEach((btn) => {
       btn.addEventListener('click', () => {
@@ -1972,7 +2243,13 @@
     });
 
     const refBtn = document.getElementById('mob-refresh-btn');
-    if (refBtn) refBtn.onclick = () => { showToast('جاري التحديث...'); loadSummary(); };
+    if (refBtn) {
+      refBtn.onclick = () => {
+        if (state.loading) return;
+        showToast('جاري التحديث...');
+        loadSummary();
+      };
+    }
 
     const thBtn = document.getElementById('mob-theme-btn');
     if (thBtn) thBtn.onclick = () => applyTheme(!document.documentElement.classList.contains('dark'));
@@ -1981,16 +2258,16 @@
     if (cfgBtn) cfgBtn.onclick = () => openSettings('');
 
     const closeBtn = document.getElementById('mob-settings-close');
-    if (closeBtn) closeBtn.onclick = closeSettings;
+    if (closeBtn) closeBtn.onclick = () => closeSettings(false);
 
     const ov = document.getElementById('mob-settings-overlay');
-    if (ov) ov.onclick = (e) => { if (e.target === ov) closeSettings(); };
+    if (ov) ov.onclick = (e) => { if (e.target === ov) closeSettings(false); };
 
     const detailClose = document.getElementById('mob-detail-close');
-    if (detailClose) detailClose.onclick = closeMaterialDetail;
+    if (detailClose) detailClose.onclick = () => closeMaterialDetail(false);
 
     const detailOv = document.getElementById('mob-detail-overlay');
-    if (detailOv) detailOv.onclick = (e) => { if (e.target === detailOv) closeMaterialDetail(); };
+    if (detailOv) detailOv.onclick = (e) => { if (e.target === detailOv) closeMaterialDetail(false); };
 
     const detailShare = document.getElementById('mob-detail-share-btn');
     if (detailShare) {
@@ -2014,7 +2291,7 @@
           return;
         }
         saveStoredConfig({ mode, url: finalUrl, anonKey: finalKey });
-        closeSettings();
+        closeSettings(false);
         showToast('تم حفظ إعدادات الاتصال');
         loadSummary();
       };
@@ -2023,8 +2300,8 @@
     const clrBtn = document.getElementById('mob-clear-settings-btn');
     if (clrBtn) {
       clrBtn.onclick = () => {
-        localStorage.removeItem(SB_CFG_KEY);
-        closeSettings();
+        safeRemoveLS(SB_CFG_KEY);
+        closeSettings(false);
         showToast(runtimeConfig ? 'تمت استعادة الإعدادات الافتراضية للنشر السحابي' : 'تم مسح إعدادات Supabase');
         loadSummary();
       };
@@ -2036,11 +2313,11 @@
         .catch(() => {});
     }
 
+    await loadRuntimeConfig();
     if (needsKeyPrompt) {
       openSettings('تم استيراد رابط Supabase بنجاح — يرجى لصق مفتاح القراءة العام (Anon Key) لإكمال الاتصال المباشر.');
     }
 
-    await loadRuntimeConfig();
     loadSummary();
   }
 

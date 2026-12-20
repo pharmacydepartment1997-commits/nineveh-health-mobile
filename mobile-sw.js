@@ -1,5 +1,5 @@
 /* Service Worker — Nineveh Health Read-Only Mobile PWA (v2.19.0) */
-const CACHE_NAME = 'nh-mobile-20261217-095820';
+const CACHE_NAME = 'nh-mobile-20261220-054752';
 const IS_STANDALONE = true;
 const SCOPE_URL = new URL('./', self.location.href);
 
@@ -73,7 +73,7 @@ self.addEventListener('fetch', (event) => {
   const isStandaloneNav = IS_STANDALONE && req.mode === 'navigate' && url.pathname.startsWith(SCOPE_URL.pathname);
   if (NETWORK_FIRST_PATHS.has(url.pathname) || isStandaloneNav) {
     event.respondWith(
-      fetch(req, { cache: 'no-cache' }).then((resp) => {
+      fetch(req.url, { cache: 'no-cache', credentials: 'same-origin' }).then((resp) => {
         if (resp && resp.ok) {
           const copy = resp.clone();
           const cacheKey = isStandaloneNav ? STANDALONE_INDEX_PATH : url.pathname;

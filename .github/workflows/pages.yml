@@ -24,11 +24,6 @@ jobs:
       - name: Checkout mobile static site
         uses: actions/checkout@v4
 
-      - name: Setup Node.js
-        uses: actions/setup-node@v4
-        with:
-          node-version: "20"
-
       - name: Assemble _site artifact and inject runtime config
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
