@@ -28,6 +28,8 @@ jobs:
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           SUPABASE_ANON_KEY: ${{ secrets.SUPABASE_ANON_KEY }}
+          CLOUD2_SUPABASE_URL: ${{ secrets.CLOUD2_SUPABASE_URL }}
+          CLOUD2_SUPABASE_ANON_KEY: ${{ secrets.CLOUD2_SUPABASE_ANON_KEY }}
         run: |
           set -euo pipefail
           rm -rf _site
@@ -43,8 +45,14 @@ jobs:
               process.exit(1);
             }
             const cfg = { mode: "supabase", url, anonKey, standalone: true };
+            const c2Url = String(process.env.CLOUD2_SUPABASE_URL || "").trim().replace(/\/+$/, "");
+            const c2Anon = String(process.env.CLOUD2_SUPABASE_ANON_KEY || "").trim();
+            if (/^https:\/\//i.test(c2Url) && c2Anon.length > 20) {
+              cfg.cloud2Url = c2Url;
+              cfg.cloud2AnonKey = c2Anon;
+            }
             fs.writeFileSync("_site/mobile-config.json", JSON.stringify(cfg));
-            console.log("Generated _site/mobile-config.json (values hidden).");
+            console.log("Generated _site/mobile-config.json (values hidden; hasCloud2=" + Boolean(cfg.cloud2Url) + ").");
           '
 
       - name: Configure Pages

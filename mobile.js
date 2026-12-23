@@ -6,6 +6,7 @@
   const RUNTIME_CFG_KEY = 'nh_mobile_runtime_cfg_v1';
   const THEME_KEY = 'nh_mobile_theme';
   const SUMMARY_CACHE_KEY = 'nh_mobile_cached_summary_v1';
+  const CLOUD2_CACHE_KEY = 'nh_mobile_cached_cloud2_v1';
   const INSTALL_DISMISS_KEY = 'nh_mobile_install_dismissed_v1';
   const IDB_NAME = 'nh_mobile_idb_v1';
   const IDB_STORE = 'kv';
@@ -87,6 +88,7 @@
   };
 
   const state = {
+    portal: 'cloud1', // 'hub' | 'cloud1' | 'cloud2'
     tab: 'home',
     source: '', // 'server' | 'supabase'
     offlineCache: false,
@@ -99,6 +101,16 @@
     catalogLoading: false,
     year: '',
     category: 'all',
+
+    // Cloud #2 (Read-only Rep Consumption Analytics View)
+    cloud2Loading: false,
+    cloud2Error: '',
+    cloud2Offline: false,
+    cloud2CachedAt: 0,
+    cloud2Data: null,
+    cloud2PublishedAt: '',
+    cloud2Filter: 'all', // 'all' | 'urgent' | 'discrepancy' | 'institutions'
+    cloud2Query: '',
 
     // Home Window 1: Last 30 days received materials (newest -> oldest)
     recent30Limit: 10,
@@ -387,7 +399,79 @@
     const anonKey = String(data.anonKey || '').trim();
     if (!/^https:\/\//i.test(url) || anonKey.length <= 20) return null;
     const mode = ['auto', 'server', 'supabase'].includes(data.mode) ? data.mode : 'supabase';
-    return { mode, url, anonKey, standalone: Boolean(data.standalone) };
+    const c2Url = String(data.cloud2Url || '').trim().replace(/\/+$/, '');
+    const c2Anon = String(data.cloud2AnonKey || '').trim();
+    const out = { mode, url, anonKey, standalone: Boolean(data.standalone) };
+    if (/^https:\/\//i.test(c2Url) && c2Anon.length > 20) {
+      out.cloud2Url = c2Url;
+      out.cloud2AnonKey = c2Anon;
+    }
+    return out;
+  }
+
+  function hasCloud2Config() {
+    return Boolean(runtimeConfig && runtimeConfig.cloud2Url && runtimeConfig.cloud2AnonKey);
+  }
+
+  async function loadCloud2Analytics() {
+    if (!hasCloud2Config() || state.cloud2Loading) return;
+    state.cloud2Loading = true;
+    state.cloud2Error = '';
+    state.cloud2Offline = false;
+    if (state.portal === 'cloud2' || state.portal === 'hub') render();
+    try {
+      const resp = await fetch(`${runtimeConfig.cloud2Url}/rest/v1/rpc/nh_get_public_analytics_view`, {
+        method: 'POST',
+        headers: {
+          apikey: runtimeConfig.cloud2AnonKey,
+          Authorization: 'Bearer ' + runtimeConfig.cloud2AnonKey,
+          Accept: 'application/json',
+          'Content-Type': 'application/json',
+          'Accept-Profile': 'public',
+          'Content-Profile': 'public'
+        },
+        body: JSON.stringify({ p_view_id: 'consumption_summary' }),
+        cache: 'no-store'
+      });
+      if (resp.status === 404) {
+        state.cloud2Data = null;
+        state.cloud2Error = 'بانتظار تفعيل جدول الإحصائيات العامة (nh_public_analytics_views) ونشر أول ملخص من لوحة المدير.';
+        return;
+      }
+      if (!resp.ok) throw new Error('HTTP ' + resp.status);
+      const rows = await resp.json();
+      const row = Array.isArray(rows) ? rows[0] : rows;
+      if (!row || !row.payload || !row.payload.meta) {
+        state.cloud2Data = null;
+        state.cloud2Error = 'لم يُنشر أي ملخص من لوحة المدير بعد — اضغط «نشر الإحصائيات لنافذة المراقبين» من حاسوب المدير.';
+        return;
+      }
+      state.cloud2Data = row.payload;
+      state.cloud2PublishedAt = row.published_at || row.payload.meta.publishedAt || '';
+      safeSetLS(CLOUD2_CACHE_KEY, JSON.stringify({
+        savedAt: Date.now(),
+        publishedAt: state.cloud2PublishedAt,
+        payload: row.payload
+      }));
+    } catch (err) {
+      try {
+        const cached = JSON.parse(safeGetLS(CLOUD2_CACHE_KEY) || 'null');
+        if (cached && cached.payload && cached.payload.meta) {
+          state.cloud2Data = cached.payload;
+          state.cloud2PublishedAt = cached.publishedAt || '';
+          state.cloud2Offline = true;
+          state.cloud2CachedAt = Number(cached.savedAt) || 0;
+          state.cloud2Error = '';
+        } else {
+          state.cloud2Error = 'تعذر جلب إحصائيات السحابة الثانية حالياً — تأكد من الاتصال أو تفعيل جدول الإحصائيات العامة.';
+        }
+      } catch (e) {
+        state.cloud2Error = 'تعذر جلب إحصائيات السحابة الثانية حالياً.';
+      }
+    } finally {
+      state.cloud2Loading = false;
+      if (state.portal === 'cloud2' || state.portal === 'hub') render();
+    }
   }
 
   async function loadRuntimeConfig() {
@@ -1327,10 +1411,19 @@
       ? `<button type="button" class="btn btn-secondary btn-block" id="mob-recent30-more">عرض المزيد (${recentAll.length - state.recent30Limit} مادة إضافية)</button>`
       : '';
 
+    const expAlerts = (state.summary && state.summary.expiryAlerts) || null;
+    const fefoStripHtml = (expAlerts && Number(expAlerts.totalRisk) > 0)
+      ? `<button type="button" id="mob-fefo-alert-strip" data-open-fefo="1" style="width:100%;margin-bottom:10px;padding:10px 12px;border-radius:14px;border:1.5px solid ${(expAlerts.expired > 0 || expAlerts.d30 > 0) ? '#f43f5e' : '#f59e0b'};background:${(expAlerts.expired > 0 || expAlerts.d30 > 0) ? '#fff1f2' : '#fffbeb'};color:${(expAlerts.expired > 0 || expAlerts.d30 > 0) ? '#9f1239' : '#92400e'};font-weight:800;font-size:12px;text-align:right;display:flex;align-items:center;justify-content:space-between;gap:8px;cursor:pointer;">
+          <span>⚠️ تنبيه FEFO: ${expAlerts.expired > 0 ? `منتهي (${fmtNum(expAlerts.expired)}) • ` : ''}${expAlerts.d30 > 0 ? `≤30 يوم (${fmtNum(expAlerts.d30)}) • ` : ''}${expAlerts.d60 > 0 ? `≤60 يوم (${fmtNum(expAlerts.d60)}) • ` : ''}${expAlerts.d90 > 0 ? `≤90 يوم (${fmtNum(expAlerts.d90)})` : ''}</span>
+          <span style="font-size:11px;text-decoration:underline;white-space:nowrap;">عرض</span>
+        </button>`
+      : '';
+
     return `
       ${renderOfflineBanner()}
       ${renderInstallBanner()}
       ${renderFilterControls()}
+      ${fefoStripHtml}
 
       <section class="home-panel" id="mob-panel-recent30" aria-label="آخر المواد المستلمة خلال 30 يوماً">
         <div class="home-panel-head">
@@ -1925,6 +2018,44 @@
     const offRetry = document.getElementById('mob-offline-retry');
     if (offRetry) offRetry.onclick = () => loadSummary();
 
+    const fefoStripBtn = document.getElementById('mob-fefo-alert-strip');
+    if (fefoStripBtn) {
+      fefoStripBtn.onclick = () => {
+        const expAlerts = (state.summary && state.summary.expiryAlerts) || { items: [] };
+        const items = Array.isArray(expAlerts.items) ? expAlerts.items : [];
+        const body = items.length === 0
+          ? '<div class="empty-state">لا توجد وجبات قريبة من انتهاء الصلاحية.</div>'
+          : items.map((it) => {
+            const bText = it.bucket === 'expired' ? 'منتهي' : (it.bucket === 'd30' ? '≤30 يوم' : (it.bucket === 'd60' ? '≤60 يوم' : '≤90 يوم'));
+            const bCls = (it.bucket === 'expired' || it.bucket === 'd30') ? 'b-red' : 'b-amber';
+            return `<div class="list-row" style="padding:10px 8px;border-bottom:1px solid #e2e8f0;display:flex;justify-content:space-between;align-items:center;gap:8px;">
+              <div>
+                <div style="font-weight:800;font-size:13px;">${escapeHtml(it.name || it.code || '-')}</div>
+                <div style="font-size:11px;color:#64748b;">وجبة: ${escapeHtml(it.batchNo || '-')} • نفاذ: ${escapeHtml(it.expiryDate || '-')} • الكمية: ${fmtNum(it.qty)}</div>
+              </div>
+              <span class="badge ${bCls}">${bText} (${fmtNum(it.daysLeft)}ي)</span>
+            </div>`;
+          }).join('');
+        const host = document.getElementById('mob-drawer-host') || document.body;
+        const wrap = document.createElement('div');
+        wrap.id = 'mob-fefo-drawer';
+        wrap.style.cssText = 'position:fixed;inset:0;background:rgba(15,23,42,.55);z-index:9999;display:flex;align-items:flex-end;justify-content:center;';
+        wrap.innerHTML = `<div style="background:#fff;width:100%;max-width:640px;max-height:80vh;border-radius:18px 18px 0 0;display:flex;flex-direction:column;overflow:hidden;">
+          <div style="padding:14px 16px;border-bottom:1px solid #e2e8f0;display:flex;justify-content:space-between;align-items:center;font-weight:900;">
+            <span>⚠️ وجبات قرب انتهاء الصلاحية (FEFO 30/60/90)</span>
+            <button type="button" id="mob-fefo-close" style="border:none;background:#f1f5f9;border-radius:8px;padding:4px 10px;font-weight:800;cursor:pointer;">إغلاق</button>
+          </div>
+          <div style="overflow-y:auto;padding:8px 14px 20px;">${body}</div>
+        </div>`;
+        const old = document.getElementById('mob-fefo-drawer');
+        if (old) old.remove();
+        host.appendChild(wrap);
+        wrap.onclick = (e) => { if (e.target === wrap) wrap.remove(); };
+        const cl = wrap.querySelector('#mob-fefo-close');
+        if (cl) cl.onclick = () => wrap.remove();
+      };
+    }
+
     const instInstallBtn = document.getElementById('mob-install-btn');
     if (instInstallBtn) {
       instInstallBtn.onclick = async () => {
@@ -2086,9 +2217,337 @@
     bindDetailButtons(document);
   }
 
+  function openPortal(target, fromPopState) {
+    state.portal = target;
+    if (!fromPopState && hasCloud2Config() && target !== 'hub') {
+      try {
+        if (window.history && window.history.pushState) {
+          window.history.pushState({ mobPortal: target }, '');
+        }
+      } catch (e) {}
+    }
+    updateHeader();
+    render();
+    if (target === 'cloud1') {
+      if (state.tab === 'home') loadHomeCoverage(false, true);
+      else if (state.tab === 'alerts') loadAlerts(false);
+      else if (state.tab === 'institutions') {
+        if (state.selectedInst) loadInstitutionDetail(state.selectedInst, false);
+        else loadInstitutionsList();
+      }
+    } else if (target === 'cloud2' && !state.cloud2Data && !state.cloud2Loading) {
+      loadCloud2Analytics();
+    }
+  }
+
+  function renderPortalHub() {
+    const c1Meta = (state.summary && state.summary.meta) || {};
+    const c1DefYr = state.year || pickDefaultYear();
+    const c1Kpi = getActiveKpi();
+    const c2Meta = (state.cloud2Data && state.cloud2Data.meta) || null;
+    const c2Pub = state.cloud2PublishedAt ? fmtBaghdadTime(Date.parse(state.cloud2PublishedAt)) : '';
+
+    return `
+      ${renderInstallBanner()}
+      <div class="card" style="text-align:center;padding:14px 12px;margin-bottom:12px;">
+        <div style="font-size:15.5px;font-weight:900;">بوابة المتابعة والرقابة الموحّدة</div>
+        <div style="font-size:12px;color:var(--muted);margin-top:3px;">اختر السحابة المطلوبة لمتابعة المواقف والإحصائيات (قراءة فقط — بدون PIN)</div>
+      </div>
+
+      <div class="portal-grid">
+        <button type="button" class="portal-card c1" id="mob-enter-cloud1">
+          <div style="display:flex;align-items:center;gap:10px;">
+            <span class="portal-ico">📦</span>
+            <div style="min-width:0;">
+              <div class="portal-title">السحابة الأولى — موقف الصيدلة</div>
+              <div style="font-size:11px;color:var(--teal-text);font-weight:800;">إحصائيات ومواقف البرنامج الأول</div>
+            </div>
+          </div>
+          <div class="portal-desc">آخر المواد المستلمة خلال 30 يوماً، نسب التغطية، المؤسسات، المؤشرات، الصلاحية والاحتياطي (FEFO)، والتحقق من الكشوفات عبر رمز QR.</div>
+          <div class="portal-stats">
+            ${state.summary
+              ? `<span class="badge b-teal">${c1DefYr ? 'سنة ' + escapeHtml(c1DefYr) : 'متصل'}</span>
+                 <span class="badge b-ok">تغطية ${fmtPct(c1Kpi.overallCoveragePct)}</span>
+                 <span class="badge b-muted">${fmtNum(c1Meta.totalCatalogMaterialsCount || c1Kpi.totalItems)} مادة</span>`
+              : (state.loading ? '<span class="badge b-warn">جاري تحميل الملخص...</span>' : '<span class="badge b-muted">جاهز للفتح</span>')}
+          </div>
+          <div class="portal-cta">الدخول إلى السحابة الأولى ←</div>
+        </button>
+
+        <button type="button" class="portal-card c2" id="mob-enter-cloud2">
+          <div style="display:flex;align-items:center;gap:10px;">
+            <span class="portal-ico">📈</span>
+            <div style="min-width:0;">
+              <div class="portal-title">السحابة الثانية — نتائج المخولين</div>
+              <div style="font-size:11px;color:#4f46e5;font-weight:800;">إحصائيات الصرف الفعلي والتنبؤ</div>
+            </div>
+          </div>
+          <div class="portal-desc">متابعة الاستلام الفعلي المبلّغ من مخولي المؤسسات، فروقات التحصيص، معدل الصرف اليومي/الشهري، موعد النفاذ المتوقع، والاحتياج السنوي المتوقع.</div>
+          <div class="portal-stats">
+            ${c2Meta
+              ? `<span class="badge b-info">${fmtNum(c2Meta.totalCycles)} دورة</span>
+                 <span class="badge ${c2Meta.nearStockout30d > 0 ? 'b-err' : 'b-ok'}">قريبة النفاذ: ${fmtNum(c2Meta.nearStockout30d)}</span>
+                 <span class="badge b-warn">فروقات: ${fmtNum(c2Meta.discrepancyCount)}</span>`
+              : (state.cloud2Loading
+                ? '<span class="badge b-warn">جاري تحميل النتائج...</span>'
+                : '<span class="badge b-muted">بانتظار أول نشر من المدير</span>')}
+          </div>
+          ${c2Pub ? `<div style="font-size:10.5px;color:var(--muted);">آخر نشر من حاسوب المدير: ${escapeHtml(c2Pub)}</div>` : ''}
+          <div class="portal-cta">الدخول إلى السحابة الثانية ←</div>
+        </button>
+      </div>
+    `;
+  }
+
+  function statusCloud2Meta(st) {
+    if (st === 'stocked_out') return { label: 'نفدت الكمية (0)', cls: 'b-err' };
+    if (st === 'active') return { label: 'قيد القياس', cls: 'b-teal' };
+    if (st === 'awaiting_consumption') return { label: 'تم الاستلام — بانتظار الجرد', cls: 'b-info' };
+    return { label: 'بانتظار تأكيد الاستلام', cls: 'b-warn' };
+  }
+
+  function openCloud2Detail(item) {
+    if (!item) return;
+    const ov = document.getElementById('mob-detail-overlay');
+    const titleEl = document.getElementById('mob-detail-title');
+    const body = document.getElementById('mob-detail-body');
+    const st = statusCloud2Meta(item.status);
+    state.detailItem = {
+      name: `${item.materialName} — ${item.institutionName}`,
+      code: item.materialCode || '',
+      year: item.year || '',
+      status: item.status === 'stocked_out' ? 'shortage' : 'ok',
+      approvedNeed: item.privateApprovedNeed || 0,
+      receivedQty: item.initialReportedQty != null ? item.initialReportedQty : 0,
+      remainingQty: item.lastRemainingQty != null ? item.lastRemainingQty : 0,
+      coveragePct: item.remainingPctOfReceived != null ? item.remainingPctOfReceived : 0,
+      unit: item.unit || '',
+      batches: []
+    };
+    if (titleEl) titleEl.textContent = `${item.institutionName} — ${item.materialName}`;
+    const ivs = Array.isArray(item.intervals) ? item.intervals : [];
+    const disc = item.allocationDiscrepancy;
+    if (body) {
+      body.innerHTML = `
+        <div class="entry-meta" style="margin-bottom:8px;">
+          ${item.materialCode ? `<span class="badge b-muted mono">${escapeHtml(item.materialCode)}</span>` : ''}
+          ${item.unit ? `<span>${escapeHtml(item.unit)}</span>` : ''}
+          <span class="badge ${st.cls}">${st.label}</span>
+        </div>
+        <div class="stat-grid">
+          <div class="stat-box"><div class="k">المحصص</div><div class="v">${item.privateAllocatedQty != null ? fmtNum(item.privateAllocatedQty) : '—'}</div></div>
+          <div class="stat-box"><div class="k">المستلم المبلّغ</div><div class="v c-ok">${item.initialReportedQty != null ? fmtNum(item.initialReportedQty) : '—'}</div></div>
+          <div class="stat-box"><div class="k">المصروف</div><div class="v c-warn">${item.consumedQty != null ? fmtNum(item.consumedQty) : '—'}</div></div>
+          <div class="stat-box"><div class="k">المتبقي</div><div class="v c-teal">${item.lastRemainingQty != null ? fmtNum(item.lastRemainingQty) : '—'}</div></div>
+        </div>
+        <div class="stat-grid-3" style="margin-top:8px;">
+          <div class="stat-box"><div class="k">الصرف اليومي</div><div class="v">${item.adc != null ? fmtNum(item.adc) : '—'}</div></div>
+          <div class="stat-box"><div class="k">متبقي للنفاذ</div><div class="v c-err">${item.daysUntilStockout != null ? fmtNum(item.daysUntilStockout) + ' يوم' : '—'}</div></div>
+          <div class="stat-box"><div class="k">الاحتياج السنوي</div><div class="v c-info">${item.projectedAnnualNeedWithBuffer != null ? fmtNum(item.projectedAnnualNeedWithBuffer) : '—'}</div></div>
+        </div>
+        ${disc != null ? `<div class="sub-item" style="font-weight:800;color:${disc === 0 ? 'var(--ok)' : (disc < 0 ? 'var(--err)' : 'var(--info)')};">فرق الاستلام المبلّغ عن التحصيص: ${disc === 0 ? 'مطابق تماماً ✓' : (disc > 0 ? '+' : '') + fmtNum(disc)}</div>` : ''}
+        ${item.expectedRunOutDate ? `<div class="sub-item">تاريخ النفاذ المتوقع: <b class="mono">${escapeHtml(item.expectedRunOutDate)}</b>${item.nextStageDueDate ? ` | الاستعلام القادم: <b class="mono">${escapeHtml(item.nextStageDueDate)}</b>` : ''}</div>` : ''}
+        <div class="section-title"><span>سجل قراءات الصرف (${ivs.length})</span></div>
+        ${ivs.length ? ivs.map((iv) => `
+          <div class="sub-item">
+            <div style="font-weight:800;">${escapeHtml(iv.stageLabel || ('فترة ' + iv.stageNo))}</div>
+            <div class="entry-meta">
+              <span class="mono">${escapeHtml(iv.fromDate)} → ${escapeHtml(iv.toDate)}</span>
+              <span>الأيام: <b>${fmtNum(iv.days)}</b></span>
+              <span>المصروف: <b class="c-warn">${fmtNum(iv.consumedQty)}</b></span>
+              <span>المتبقي: <b class="c-teal">${fmtNum(iv.remainingQty)}</b></span>
+              <span>ADC: <b>${fmtNum(iv.adc)}</b></span>
+            </div>
+          </div>
+        `).join('') : '<div class="sub-item" style="color:var(--muted);">لم تصل قراءات جرد متبقٍ بعد لهذه الدورة.</div>'}
+      `;
+    }
+    if (ov) {
+      const wasHidden = ov.classList.contains('hidden');
+      ov.classList.remove('hidden');
+      if (wasHidden) {
+        try { if (window.history && window.history.pushState) window.history.pushState({ mobOverlay: 'detail' }, ''); } catch (e) {}
+      }
+    }
+  }
+
+  function renderCloud2ListOnly() {
+    const wrap = document.getElementById('mob-c2-list-wrap');
+    if (!wrap || !state.cloud2Data) return;
+    const q = normalizeText(state.cloud2Query);
+    const tokens = q ? q.split(' ').filter(Boolean) : [];
+
+    if (state.cloud2Filter === 'institutions') {
+      const insts = (Array.isArray(state.cloud2Data.institutions) ? state.cloud2Data.institutions : []).filter((r) => {
+        if (!tokens.length) return true;
+        const hay = normalizeText(r.institutionName);
+        return tokens.every((t) => hay.includes(t));
+      });
+      wrap.innerHTML = insts.length ? insts.map((r) => `
+        <div class="card">
+          <div class="entry-head">
+            <div class="entry-title">🏥 ${escapeHtml(r.institutionName)}</div>
+            ${r.nearStockoutCount > 0 ? `<span class="badge b-err">قريبة النفاذ: ${fmtNum(r.nearStockoutCount)}</span>` : '<span class="badge b-ok">مستقرة</span>'}
+          </div>
+          <div class="stat-grid">
+            <div class="stat-box"><div class="k">الدورات</div><div class="v">${fmtNum(r.cyclesCount)}</div></div>
+            <div class="stat-box"><div class="k">تم الرد</div><div class="v c-ok">${fmtNum(r.answeredCount)}</div></div>
+            <div class="stat-box"><div class="k">فروقات</div><div class="v c-warn">${fmtNum(r.discrepancyCount)}</div></div>
+            <div class="stat-box"><div class="k">متوسط المتبقي</div><div class="v c-teal">${r.avgRemainingPct != null ? fmtPct(r.avgRemainingPct) : '—'}</div></div>
+          </div>
+        </div>
+      `).join('') : '<div class="card empty-state">لا توجد مؤسسات مطابقة.</div>';
+      return;
+    }
+
+    const items = (Array.isArray(state.cloud2Data.items) ? state.cloud2Data.items : []).filter((it) => {
+      if (state.cloud2Filter === 'urgent') {
+        if (!(it.status === 'stocked_out' || (it.daysUntilStockout !== null && it.daysUntilStockout <= 30))) return false;
+      } else if (state.cloud2Filter === 'discrepancy') {
+        if (!(it.allocationDiscrepancy !== null && Math.abs(it.allocationDiscrepancy) > 0)) return false;
+      }
+      if (!tokens.length) return true;
+      const hay = normalizeText(`${it.institutionName} ${it.materialName} ${it.materialCode}`);
+      return tokens.every((t) => hay.includes(t));
+    });
+
+    wrap.innerHTML = items.length ? items.map((it, idx) => {
+      const st = statusCloud2Meta(it.status);
+      const disc = it.allocationDiscrepancy;
+      return `
+        <div class="card">
+          <div class="entry-head">
+            <div style="min-width:0;flex:1;">
+              <div class="entry-title">${escapeHtml(it.materialName)}</div>
+              <div class="entry-meta">
+                <span><b>🏥 ${escapeHtml(it.institutionName)}</b></span>
+                ${it.materialCode ? `<span class="mono">${escapeHtml(it.materialCode)}</span>` : ''}
+                <span class="badge ${st.cls}">${st.label}</span>
+              </div>
+            </div>
+            <button type="button" class="detail-btn" data-c2-idx="${idx}">التفاصيل</button>
+          </div>
+          <div class="stat-grid">
+            <div class="stat-box"><div class="k">المستلم المبلّغ</div><div class="v c-ok">${it.initialReportedQty != null ? fmtNum(it.initialReportedQty) : '—'}</div></div>
+            <div class="stat-box"><div class="k">المتبقي</div><div class="v c-teal">${it.lastRemainingQty != null ? fmtNum(it.lastRemainingQty) : '—'}</div></div>
+            <div class="stat-box"><div class="k">للنفاذ</div><div class="v ${it.daysUntilStockout != null && it.daysUntilStockout <= 30 ? 'c-err' : ''}">${it.daysUntilStockout != null ? fmtNum(it.daysUntilStockout) + ' ي' : '—'}</div></div>
+            <div class="stat-box"><div class="k">سنوي متوقع</div><div class="v c-info">${it.projectedAnnualNeedWithBuffer != null ? fmtNum(it.projectedAnnualNeedWithBuffer) : '—'}</div></div>
+          </div>
+          <div class="entry-meta" style="margin-top:6px;justify-content:space-between;">
+            <span>${it.adc != null ? `الصرف: ${fmtNum(it.adc)}/يوم (${fmtNum(it.amc)}/شهر)` : 'بانتظار قراءات الصرف'}</span>
+            ${disc != null && disc !== 0 ? `<span class="${disc < 0 ? 'c-err' : 'c-info'}" style="font-weight:800;">فرق استلام: ${disc > 0 ? '+' : ''}${fmtNum(disc)}</span>` : ''}
+          </div>
+        </div>
+      `;
+    }).join('') : '<div class="card empty-state">لا توجد نتائج مطابقة للتصفية الحالية.</div>';
+
+    wrap.querySelectorAll('[data-c2-idx]').forEach((btn) => {
+      btn.onclick = () => openCloud2Detail(items[Number(btn.dataset.c2Idx)]);
+    });
+  }
+
+  function renderCloud2View() {
+    const pubStr = state.cloud2PublishedAt ? fmtBaghdadTime(Date.parse(state.cloud2PublishedAt)) : '';
+    const switchBar = `
+      <div class="portal-switch-bar">
+        <button type="button" class="portal-switch-btn" id="mob-switch-c1">📦 السحابة الأولى (الصيدلة)</button>
+        <button type="button" class="portal-switch-btn active-c2" id="mob-switch-c2">📈 السحابة الثانية (المخولون)</button>
+      </div>
+    `;
+
+    if (state.cloud2Loading && !state.cloud2Data) {
+      return switchBar + '<div class="card empty-state">جاري تحميل إحصائيات ونتائج مخولي المؤسسات من السحابة الثانية...</div>';
+    }
+    if (state.cloud2Error && !state.cloud2Data) {
+      return switchBar + `
+        <div class="card empty-state">
+          <div style="font-weight:900;color:var(--warn);margin-bottom:6px;">لا توجد بيانات منشورة بعد في السحابة الثانية</div>
+          <div style="font-size:12px;margin-bottom:12px;">${escapeHtml(state.cloud2Error)}</div>
+          <button type="button" class="btn btn-primary" id="mob-c2-retry">إعادة التحقق</button>
+        </div>
+      `;
+    }
+
+    const m = (state.cloud2Data && state.cloud2Data.meta) || {};
+    return `
+      ${switchBar}
+      ${state.cloud2Offline ? '<div class="offline-banner">⚠ تعذر الاتصال بالسحابة الثانية — يتم عرض آخر نسخة محفوظة محلياً.</div>' : ''}
+      ${pubStr ? `<div style="font-size:11px;color:var(--muted);margin-bottom:8px;text-align:center;">آخر نشر للإحصائيات من حاسوب المدير: <b>${escapeHtml(pubStr)}</b></div>` : ''}
+      <div class="kpi-grid">
+        <div class="kpi-card"><div class="kpi-label">إجمالي الدورات</div><div class="kpi-val">${fmtNum(m.totalCycles)}</div><div class="kpi-sub">${fmtNum(m.totalInstitutionsTracked)} مؤسسة</div></div>
+        <div class="kpi-card"><div class="kpi-label">قريبة النفاذ (≤30 ي)</div><div class="kpi-val c-err">${fmtNum(m.nearStockout30d)}</div><div class="kpi-sub">نفدت: ${fmtNum(m.stockedOutCycles)}</div></div>
+        <div class="kpi-card"><div class="kpi-label">فروقات استلام</div><div class="kpi-val c-warn">${fmtNum(m.discrepancyCount)}</div><div class="kpi-sub">عن المحصص</div></div>
+      </div>
+      <div class="chips" style="margin-bottom:10px;">
+        <button type="button" class="chip${state.cloud2Filter === 'all' ? ' active' : ''}" data-c2-filter="all">الكل (${fmtNum(m.totalCycles)})</button>
+        <button type="button" class="chip${state.cloud2Filter === 'urgent' ? ' active' : ''}" data-c2-filter="urgent">قريبة النفاذ (${fmtNum(m.nearStockout30d)})</button>
+        <button type="button" class="chip${state.cloud2Filter === 'discrepancy' ? ' active' : ''}" data-c2-filter="discrepancy">فروقات استلام (${fmtNum(m.discrepancyCount)})</button>
+        <button type="button" class="chip${state.cloud2Filter === 'institutions' ? ' active' : ''}" data-c2-filter="institutions">المؤسسات (${fmtNum(m.totalInstitutionsTracked)})</button>
+      </div>
+      <input type="search" id="mob-c2-search" class="search-input" placeholder="ابحث باسم المؤسسة أو المادة أو الرمز..." value="${escapeHtml(state.cloud2Query)}" autocomplete="off">
+      <div id="mob-c2-list-wrap"></div>
+    `;
+  }
+
   function render() {
     const main = document.getElementById('mob-main');
     if (!main) return;
+
+    const bottomNav = document.querySelector('.bottom-nav');
+    const portalBtn = document.getElementById('mob-portal-btn');
+    if (bottomNav) {
+      bottomNav.classList.toggle('hidden', state.portal !== 'cloud1');
+    }
+    if (portalBtn) {
+      portalBtn.classList.toggle('hidden', !(hasCloud2Config() && state.portal !== 'hub'));
+    }
+
+    if (state.portal === 'hub' && hasCloud2Config()) {
+      main.innerHTML = renderPortalHub();
+      const b1 = document.getElementById('mob-enter-cloud1');
+      if (b1) b1.onclick = () => openPortal('cloud1', false);
+      const b2 = document.getElementById('mob-enter-cloud2');
+      if (b2) b2.onclick = () => openPortal('cloud2', false);
+      const instInstallBtn = document.getElementById('mob-install-btn');
+      if (instInstallBtn) {
+        instInstallBtn.onclick = async () => {
+          if (!deferredInstallPrompt) return;
+          try { deferredInstallPrompt.prompt(); await deferredInstallPrompt.userChoice; } catch (e) {}
+          deferredInstallPrompt = null;
+          safeSetLS(INSTALL_DISMISS_KEY, '1');
+          render();
+        };
+      }
+      const instDismissBtn = document.getElementById('mob-install-dismiss');
+      if (instDismissBtn) {
+        instDismissBtn.onclick = () => {
+          safeSetLS(INSTALL_DISMISS_KEY, '1');
+          const b = document.getElementById('mob-install-banner');
+          if (b) b.remove();
+        };
+      }
+      return;
+    }
+
+    if (state.portal === 'cloud2' && hasCloud2Config()) {
+      main.innerHTML = renderCloud2View();
+      const sw1 = document.getElementById('mob-switch-c1');
+      if (sw1) sw1.onclick = () => openPortal('cloud1', false);
+      const rBtn = document.getElementById('mob-c2-retry');
+      if (rBtn) rBtn.onclick = loadCloud2Analytics;
+      document.querySelectorAll('[data-c2-filter]').forEach((btn) => {
+        btn.onclick = () => { state.cloud2Filter = btn.dataset.c2Filter; render(); };
+      });
+      const c2Inp = document.getElementById('mob-c2-search');
+      if (c2Inp) {
+        c2Inp.addEventListener('input', () => {
+          state.cloud2Query = c2Inp.value;
+          renderCloud2ListOnly();
+        });
+      }
+      renderCloud2ListOnly();
+      return;
+    }
 
     document.querySelectorAll('.nav-btn').forEach((btn) => {
       btn.classList.toggle('active', btn.dataset.tab === state.tab);
@@ -2212,6 +2671,10 @@
         state.instMatQuery = '';
         render();
         loadInstitutionsList();
+        return;
+      }
+      if (hasCloud2Config() && state.portal !== 'hub') {
+        openPortal('hub', true);
       }
     });
 
@@ -2242,12 +2705,23 @@
       });
     });
 
+    const portalTopBtn = document.getElementById('mob-portal-btn');
+    if (portalTopBtn) {
+      portalTopBtn.onclick = () => openPortal('hub', false);
+    }
+
     const refBtn = document.getElementById('mob-refresh-btn');
     if (refBtn) {
       refBtn.onclick = () => {
-        if (state.loading) return;
         showToast('جاري التحديث...');
-        loadSummary();
+        if (state.portal === 'cloud2') {
+          loadCloud2Analytics();
+        } else if (state.portal === 'hub') {
+          if (!state.loading) loadSummary();
+          loadCloud2Analytics();
+        } else if (!state.loading) {
+          loadSummary();
+        }
       };
     }
 
@@ -2274,6 +2748,114 @@
       detailShare.onclick = () => {
         if (state.detailItem) {
           shareSummaryText(state.detailItem.name || state.detailItem.code, buildMaterialShareText(state.detailItem));
+        }
+      };
+    }
+
+    // v2.21.0: QR Dispatch Voucher Verifier (exact NH-V1 FNV-1a checksum match!)
+    let qrCamStream = null;
+    let qrScanTimer = null;
+
+    function stopQrCamera() {
+      if (qrScanTimer) { clearInterval(qrScanTimer); qrScanTimer = null; }
+      if (qrCamStream) {
+        try { qrCamStream.getTracks().forEach(t => t.stop()); } catch (e) {}
+        qrCamStream = null;
+      }
+      const wrap = document.getElementById('mob-qr-cam-wrap');
+      if (wrap) wrap.classList.add('hidden');
+    }
+
+    function verifyDispatchQrText(raw) {
+      const txt = String(raw || '').trim();
+      const resEl = document.getElementById('mob-qr-result');
+      if (!txt) {
+        if (resEl) resEl.innerHTML = '<div class="sub-item" style="color:var(--warn);">يرجى مسح أو لصق نص رمز QR أولاً.</div>';
+        return { valid: false };
+      }
+      const parts = txt.split('|');
+      const map = {};
+      parts.slice(1).forEach(seg => {
+        const idx = seg.indexOf(':');
+        if (idx > 0) map[seg.slice(0, idx)] = seg.slice(idx + 1);
+      });
+      if (parts[0] !== 'NH-V1' || !map.NO || !map.CHK) {
+        if (resEl) resEl.innerHTML = '<div class="sub-item" style="color:var(--err);font-weight:800;">⚠ رمز غير معروف أو غير صادر عن نظام دائرة صحة نينوى (NH-V1).</div>';
+        return { valid: false };
+      }
+      const sigBase = `${map.NO}|${map.INST || ''}|${map.YR || ''}|${map.ITEMS || 0}|${map.QTY || 0}|${map.DATE || ''}`;
+      let hVal = 2166136261;
+      for (let hi = 0; hi < sigBase.length; hi++) {
+        hVal ^= sigBase.charCodeAt(hi);
+        hVal = Math.imul(hVal, 16777619) >>> 0;
+      }
+      const expectedChk = hVal.toString(36).toUpperCase().padStart(6, '0').slice(0, 6);
+      const valid = expectedChk === String(map.CHK).trim().toUpperCase();
+      if (resEl) {
+        resEl.innerHTML = valid
+          ? `<div class="card" style="border:1.5px solid #16a34a;margin:0;background:rgba(22,163,74,0.08);">
+               <div style="font-weight:900;color:#15803d;margin-bottom:6px;">✅ كشف رسمي سليم وموثّق</div>
+               <div style="font-size:12px;line-height:1.7;">
+                 <div><b>رقم الكشف:</b> <span dir="ltr">${escapeHtml(map.NO)}</span></div>
+                 <div><b>المؤسسة:</b> ${escapeHtml(map.INST || '-')}</div>
+                 <div><b>التاريخ:</b> <span dir="ltr">${escapeHtml(map.DATE || '-')}</span> | <b>السنة:</b> ${escapeHtml(map.YR || '-')}</div>
+                 <div><b>عدد المواد:</b> ${escapeHtml(map.ITEMS || '0')} | <b>إجمالي الكمية:</b> ${escapeHtml(map.QTY || '0')}</div>
+                 ${map.BY ? `<div><b>بواسطة:</b> ${escapeHtml(map.BY)}</div>` : ''}
+                 <div><b>رمز التحقق:</b> <span dir="ltr" style="font-family:monospace;">${escapeHtml(expectedChk)}</span></div>
+               </div>
+             </div>`
+          : `<div class="card" style="border:1.5px solid #dc2626;margin:0;background:rgba(220,38,38,0.08);">
+               <div style="font-weight:900;color:#dc2626;">⛔ تحذير: رمز التحقق غير مطابق — قد يكون الكشف معدّلاً أو تالفاً!</div>
+               <div style="font-size:11px;margin-top:4px;font-family:monospace;" dir="ltr">Expected: ${escapeHtml(expectedChk)} | Got: ${escapeHtml(map.CHK)}</div>
+             </div>`;
+      }
+      return { valid, expectedChk, data: map };
+    }
+
+    const qrBtn = document.getElementById('mob-qr-btn');
+    const qrOv = document.getElementById('mob-qr-overlay');
+    const qrClose = document.getElementById('mob-qr-close');
+    const qrVerifyBtn = document.getElementById('mob-qr-verify-btn');
+    const qrCamBtn = document.getElementById('mob-qr-cam-btn');
+    if (qrBtn && qrOv) {
+      qrBtn.onclick = () => { qrOv.classList.remove('hidden'); };
+    }
+    if (qrClose && qrOv) {
+      qrClose.onclick = () => { stopQrCamera(); qrOv.classList.add('hidden'); };
+    }
+    if (qrVerifyBtn) {
+      qrVerifyBtn.onclick = () => {
+        const inp = document.getElementById('mob-qr-input');
+        verifyDispatchQrText(inp ? inp.value : '');
+      };
+    }
+    if (qrCamBtn) {
+      qrCamBtn.onclick = async () => {
+        if (qrCamStream) { stopQrCamera(); return; }
+        if (!('mediaDevices' in navigator) || !navigator.mediaDevices.getUserMedia || typeof BarcodeDetector === 'undefined') {
+          showToast('المتصفح لا يدعم مسح QR بالكاميرا — استخدم اللصق اليدوي');
+          return;
+        }
+        try {
+          const wrap = document.getElementById('mob-qr-cam-wrap');
+          const video = document.getElementById('mob-qr-video');
+          qrCamStream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment' } });
+          if (video) { video.srcObject = qrCamStream; await video.play(); }
+          if (wrap) wrap.classList.remove('hidden');
+          const detector = new BarcodeDetector({ formats: ['qr_code'] });
+          qrScanTimer = setInterval(async () => {
+            try {
+              const codes = await detector.detect(video);
+              if (codes && codes.length > 0 && codes[0].rawValue) {
+                const inp = document.getElementById('mob-qr-input');
+                if (inp) inp.value = codes[0].rawValue;
+                stopQrCamera();
+                verifyDispatchQrText(codes[0].rawValue);
+              }
+            } catch (e) {}
+          }, 450);
+        } catch (e) {
+          showToast('تعذر فتح الكاميرا — امنح الإذن أو الصق الرمز يدوياً');
         }
       };
     }
@@ -2314,6 +2896,10 @@
     }
 
     await loadRuntimeConfig();
+    if (hasCloud2Config()) {
+      state.portal = 'hub';
+      loadCloud2Analytics();
+    }
     if (needsKeyPrompt) {
       openSettings('تم استيراد رابط Supabase بنجاح — يرجى لصق مفتاح القراءة العام (Anon Key) لإكمال الاتصال المباشر.');
     }

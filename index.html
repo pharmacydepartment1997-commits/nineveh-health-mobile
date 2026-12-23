@@ -582,6 +582,97 @@
       font-weight: 700;
       box-shadow: 0 6px 20px rgba(0,0,0,0.25);
     }
+
+    /* Dual-Cloud Gateway Hub (Cloud #1 Pharmacy + Cloud #2 Rep Analytics) */
+    .portal-grid {
+      display: grid;
+      grid-template-columns: 1fr;
+      gap: 14px;
+      margin-top: 8px;
+    }
+    @media (min-width: 600px) {
+      .portal-grid { grid-template-columns: 1fr 1fr; }
+    }
+    .portal-card {
+      background: var(--surface);
+      border: 1.5px solid var(--border);
+      border-radius: 20px;
+      padding: 18px 16px;
+      box-shadow: var(--shadow);
+      cursor: pointer;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      transition: transform 0.14s ease, border-color 0.14s ease;
+      text-align: right;
+      width: 100%;
+      color: var(--text);
+    }
+    .portal-card:active { transform: scale(0.985); }
+    .portal-card.c1 {
+      border-top: 5px solid var(--teal);
+      background: linear-gradient(160deg, var(--surface) 0%, rgba(13,148,136,0.06) 100%);
+    }
+    .portal-card.c2 {
+      border-top: 5px solid #4f46e5;
+      background: linear-gradient(160deg, var(--surface) 0%, rgba(79,70,229,0.07) 100%);
+    }
+    html.dark .portal-card.c1 {
+      background: linear-gradient(160deg, var(--surface) 0%, rgba(13,148,136,0.16) 100%);
+    }
+    html.dark .portal-card.c2 {
+      background: linear-gradient(160deg, var(--surface) 0%, rgba(79,70,229,0.2) 100%);
+    }
+    .portal-ico {
+      width: 44px;
+      height: 44px;
+      border-radius: 14px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 22px;
+      background: var(--teal-soft);
+    }
+    .portal-card.c2 .portal-ico { background: rgba(79,70,229,0.14); }
+    .portal-title { font-size: 15.5px; font-weight: 900; }
+    .portal-desc { font-size: 12px; color: var(--muted); line-height: 1.55; }
+    .portal-stats { display: flex; gap: 6px; flex-wrap: wrap; }
+    .portal-cta {
+      margin-top: auto;
+      padding: 10px 12px;
+      border-radius: 12px;
+      font-size: 12.5px;
+      font-weight: 900;
+      text-align: center;
+      color: #fff;
+      background: linear-gradient(135deg, var(--navy) 0%, var(--teal) 100%);
+    }
+    .portal-card.c2 .portal-cta {
+      background: linear-gradient(135deg, #312e81 0%, #4f46e5 100%);
+    }
+    .portal-switch-bar {
+      display: flex;
+      gap: 8px;
+      margin-bottom: 10px;
+      flex-wrap: wrap;
+    }
+    .portal-switch-btn {
+      flex: 1;
+      min-width: 120px;
+      border: 1px solid var(--border);
+      background: var(--surface);
+      color: var(--text);
+      border-radius: 11px;
+      padding: 7px 10px;
+      font-size: 11.5px;
+      font-weight: 800;
+      cursor: pointer;
+    }
+    .portal-switch-btn.active-c2 {
+      background: #4f46e5;
+      border-color: #4f46e5;
+      color: #fff;
+    }
   </style>
 </head>
 <body>
@@ -598,6 +689,8 @@
         </div>
       </div>
       <div class="top-actions">
+        <button type="button" class="icon-btn hidden" id="mob-portal-btn" title="بوابة السحابتين" aria-label="بوابة السحابتين" style="width:auto;padding:0 9px;font-size:11px;font-weight:800;">⇄ البوابة</button>
+        <button type="button" class="icon-btn" id="mob-qr-btn" title="التحقق من رمز QR للكشف" aria-label="التحقق من QR">QR</button>
         <button type="button" class="icon-btn" id="mob-refresh-btn" title="تحديث البيانات" aria-label="تحديث البيانات">↻</button>
         <button type="button" class="icon-btn" id="mob-theme-btn" title="تبديل المظهر" aria-label="تبديل المظهر">◐</button>
         <button type="button" class="icon-btn" id="mob-settings-btn" title="إعدادات الاتصال" aria-label="إعدادات الاتصال">⚙</button>
@@ -677,8 +770,28 @@
     </div>
   </div>
 
+  <div class="overlay hidden" id="mob-qr-overlay" role="dialog" aria-modal="true" aria-label="التحقق من صحة الكشف الورقي">
+    <div class="drawer">
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
+        <h3 style="margin:0;font-size:15px;font-weight:900;">التحقق من صحة الكشف (QR)</h3>
+        <button type="button" class="btn btn-secondary" id="mob-qr-close" style="padding:5px 10px;">إغلاق</button>
+      </div>
+      <div style="font-size:11px;color:var(--muted);margin-top:6px;">امسح رمز QR المطبوع على الكشف الورقي بالكاميرا أو الصق نص الرمز للتحقق الفوري من التوقيع الرقمي.</div>
+      <div id="mob-qr-cam-wrap" class="hidden" style="margin-top:10px;border-radius:12px;overflow:hidden;border:1px solid var(--border);background:#000;">
+        <video id="mob-qr-video" playsinline muted style="width:100%;max-height:220px;display:block;object-fit:cover;"></video>
+      </div>
+      <div class="btn-row" style="margin-top:10px;">
+        <button type="button" class="btn btn-primary" id="mob-qr-cam-btn" style="flex:1;">تشغيل الكاميرا للمسح</button>
+      </div>
+      <label class="field-label" for="mob-qr-input">أو الصق نص رمز QR يدوياً:</label>
+      <textarea id="mob-qr-input" class="field-input" rows="2" placeholder="NH-V1|NO:NIN-DSP...|INST:...|YR:...|DATE:...|ITEMS:...|QTY:...|CHK:..."></textarea>
+      <button type="button" class="btn btn-primary btn-block" id="mob-qr-verify-btn">تحقق من صحة الكشف</button>
+      <div id="mob-qr-result" style="margin-top:10px;"></div>
+    </div>
+  </div>
+
   <div class="toast hidden" id="mob-toast"></div>
 
-  <script src="./mobile.js?v=20261220-054752"></script>
+  <script src="./mobile.js?v=20261223-081738"></script>
 </body>
 </html>
