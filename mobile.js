@@ -2306,6 +2306,67 @@
     return { label: 'بانتظار تأكيد الاستلام', cls: 'b-warn' };
   }
 
+  function buildCloud2ShareText(item) {
+    if (!item) return '';
+    const st = statusCloud2Meta(item.status);
+    const disc = item.allocationDiscrepancy;
+    const lines = [
+      'دائرة صحة نينوى / قسم الصيدلة — نتائج مخولي المؤسسات',
+      `المؤسسة: ${item.institutionName || '—'}`,
+      `المادة: ${item.materialName || '—'}${item.materialCode ? ' (' + item.materialCode + ')' : ''}`,
+      `الحالة: ${st.label}`,
+      item.privateAllocatedQty != null ? `المحصص: ${fmtNum(item.privateAllocatedQty)}` : '',
+      item.initialReportedQty != null ? `المستلم المبلّغ من المؤسسة: ${fmtNum(item.initialReportedQty)}${item.unit ? ' ' + item.unit : ''}` : '',
+      disc != null ? `فرق الاستلام عن التحصيص: ${disc === 0 ? 'مطابق' : (disc > 0 ? '+' : '') + fmtNum(disc)}` : '',
+      item.consumedQty != null ? `الكمية المصروفة فعلياً: ${fmtNum(item.consumedQty)}` : '',
+      item.lastRemainingQty != null ? `الكمية المتبقية: ${fmtNum(item.lastRemainingQty)}${item.remainingPctOfReceived != null ? ' (' + fmtPct(item.remainingPctOfReceived) + ')' : ''}` : '',
+      item.adc != null ? `معدل الصرف: ${fmtNum(item.adc)} / يوم | ${fmtNum(item.amc)} / شهر` : '',
+      item.daysUntilStockout != null ? `المدة المتبقية للنفاذ: ${fmtNum(item.daysUntilStockout)} يوم (${item.expectedRunOutDate || ''})` : '',
+      item.projectedAnnualNeedWithBuffer != null ? `الاحتياج السنوي المتوقع (+هامش أمان): ${fmtNum(item.projectedAnnualNeedWithBuffer)}` : '',
+      item.privateApprovedNeed ? `الاحتياج السنوي المعتمد: ${fmtNum(item.privateApprovedNeed)}` : ''
+    ];
+    return lines.filter(Boolean).join('\n');
+  }
+
+  function buildCloud2BurnDownSvg(item) {
+    if (!item || item.initialReportedQty == null || !item.initialReportedQty) return '';
+    const ivs = Array.isArray(item.intervals) ? item.intervals : [];
+    if (!ivs.length) return '';
+    const maxQ = Math.max(Number(item.initialReportedQty) || 1, 1);
+    const pts = [{ x: 0, y: Number(item.initialReportedQty) || 0 }];
+    let cumDays = 0;
+    for (const iv of ivs) {
+      cumDays += Math.max(1, Number(iv.days) || 1);
+      pts.push({ x: cumDays, y: Math.max(0, Number(iv.remainingQty) || 0) });
+    }
+    const maxDays = Math.max(cumDays + (Number(item.daysUntilStockout) || 0), cumDays, 1);
+    const W = 320, H = 120, PL = 36, PR = 12, PT = 12, PB = 22;
+    const sx = (d) => PL + (d / maxDays) * (W - PL - PR);
+    const sy = (q) => PT + (1 - Math.min(1, Math.max(0, q / maxQ))) * (H - PT - PB);
+    const poly = pts.map((p) => `${sx(p.x).toFixed(1)},${sy(p.y).toFixed(1)}`).join(' ');
+    const lastPt = pts[pts.length - 1];
+    const proj = (item.daysUntilStockout != null && item.daysUntilStockout > 0)
+      ? `<line x1="${sx(lastPt.x).toFixed(1)}" y1="${sy(lastPt.y).toFixed(1)}" x2="${sx(cumDays + Number(item.daysUntilStockout)).toFixed(1)}" y2="${sy(0).toFixed(1)}" stroke="#dc2626" stroke-width="2" stroke-dasharray="4,3"/>`
+      : '';
+    const y25 = sy(maxQ * 0.25).toFixed(1);
+    return `
+      <div class="sub-item" style="padding:8px;">
+        <div style="font-size:10.5px;color:var(--muted);font-weight:800;margin-bottom:3px;">منحنى نفاذ الرصيد (المتقطع = توقع النفاذ)</div>
+        <svg viewBox="0 0 ${W} ${H}" style="width:100%;height:auto;display:block;direction:ltr;">
+          <line x1="${PL}" y1="${PT}" x2="${PL}" y2="${H - PB}" stroke="#cbd5e1" stroke-width="1"/>
+          <line x1="${PL}" y1="${H - PB}" x2="${W - PR}" y2="${H - PB}" stroke="#cbd5e1" stroke-width="1"/>
+          <line x1="${PL}" y1="${y25}" x2="${W - PR}" y2="${y25}" stroke="#f59e0b" stroke-width="1" stroke-dasharray="3,3"/>
+          <text x="${W - PR}" y="${Number(y25) - 2}" font-size="8" fill="#d97706" text-anchor="end">25%</text>
+          <text x="${PL - 3}" y="${PT + 4}" font-size="8" fill="#64748b" text-anchor="end">${fmtNum(maxQ)}</text>
+          <text x="${PL - 3}" y="${H - PB + 3}" font-size="8" fill="#64748b" text-anchor="end">0</text>
+          <polyline fill="none" stroke="#4f46e5" stroke-width="2.2" points="${poly}"/>
+          ${proj}
+          ${pts.map((p) => `<circle cx="${sx(p.x).toFixed(1)}" cy="${sy(p.y).toFixed(1)}" r="3.2" fill="#4f46e5"/>`).join('')}
+        </svg>
+      </div>
+    `;
+  }
+
   function openCloud2Detail(item) {
     if (!item) return;
     const ov = document.getElementById('mob-detail-overlay');
@@ -2313,6 +2374,8 @@
     const body = document.getElementById('mob-detail-body');
     const st = statusCloud2Meta(item.status);
     state.detailItem = {
+      _isCloud2: true,
+      _c2Raw: item,
       name: `${item.materialName} — ${item.institutionName}`,
       code: item.materialCode || '',
       year: item.year || '',
@@ -2347,6 +2410,7 @@
         </div>
         ${disc != null ? `<div class="sub-item" style="font-weight:800;color:${disc === 0 ? 'var(--ok)' : (disc < 0 ? 'var(--err)' : 'var(--info)')};">فرق الاستلام المبلّغ عن التحصيص: ${disc === 0 ? 'مطابق تماماً ✓' : (disc > 0 ? '+' : '') + fmtNum(disc)}</div>` : ''}
         ${item.expectedRunOutDate ? `<div class="sub-item">تاريخ النفاذ المتوقع: <b class="mono">${escapeHtml(item.expectedRunOutDate)}</b>${item.nextStageDueDate ? ` | الاستعلام القادم: <b class="mono">${escapeHtml(item.nextStageDueDate)}</b>` : ''}</div>` : ''}
+        ${buildCloud2BurnDownSvg(item)}
         <div class="section-title"><span>سجل قراءات الصرف (${ivs.length})</span></div>
         ${ivs.length ? ivs.map((iv) => `
           <div class="sub-item">
@@ -2384,7 +2448,7 @@
         return tokens.every((t) => hay.includes(t));
       });
       wrap.innerHTML = insts.length ? insts.map((r) => `
-        <div class="card">
+        <div class="card inst-select-card" data-c2-inst="${escapeHtml(r.institutionName)}">
           <div class="entry-head">
             <div class="entry-title">🏥 ${escapeHtml(r.institutionName)}</div>
             ${r.nearStockoutCount > 0 ? `<span class="badge b-err">قريبة النفاذ: ${fmtNum(r.nearStockoutCount)}</span>` : '<span class="badge b-ok">مستقرة</span>'}
@@ -2395,8 +2459,16 @@
             <div class="stat-box"><div class="k">فروقات</div><div class="v c-warn">${fmtNum(r.discrepancyCount)}</div></div>
             <div class="stat-box"><div class="k">متوسط المتبقي</div><div class="v c-teal">${r.avgRemainingPct != null ? fmtPct(r.avgRemainingPct) : '—'}</div></div>
           </div>
+          <div style="font-size:10.5px;color:var(--muted);margin-top:6px;text-align:left;">اضغط لعرض مواد هذه المؤسسة ←</div>
         </div>
       `).join('') : '<div class="card empty-state">لا توجد مؤسسات مطابقة.</div>';
+      wrap.querySelectorAll('[data-c2-inst]').forEach((card) => {
+        card.onclick = () => {
+          state.cloud2Filter = 'all';
+          state.cloud2Query = card.dataset.c2Inst || '';
+          render();
+        };
+      });
       return;
     }
 
@@ -2747,7 +2819,10 @@
     if (detailShare) {
       detailShare.onclick = () => {
         if (state.detailItem) {
-          shareSummaryText(state.detailItem.name || state.detailItem.code, buildMaterialShareText(state.detailItem));
+          const text = state.detailItem._isCloud2
+            ? buildCloud2ShareText(state.detailItem._c2Raw)
+            : buildMaterialShareText(state.detailItem);
+          shareSummaryText(state.detailItem.name || state.detailItem.code, text);
         }
       };
     }
