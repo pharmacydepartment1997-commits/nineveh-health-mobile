@@ -111,6 +111,8 @@
     cloud2PublishedAt: '',
     cloud2Filter: 'all', // 'all' | 'urgent' | 'discrepancy' | 'institutions'
     cloud2Query: '',
+    cloud2Year: 'all',
+    cloud2Limit: 40,
 
     // Home Window 1: Last 30 days received materials (newest -> oldest)
     recent30Limit: 10,
@@ -446,12 +448,16 @@
         state.cloud2Error = 'لم يُنشر أي ملخص من لوحة المدير بعد — اضغط «نشر الإحصائيات لنافذة المراقبين» من حاسوب المدير.';
         return;
       }
-      state.cloud2Data = row.payload;
-      state.cloud2PublishedAt = row.published_at || row.payload.meta.publishedAt || '';
+      let decodedC2 = row.payload;
+      if (decodedC2 && decodedC2._encoding === 'gzip_base64_v1' && decodedC2.data) {
+        decodedC2 = await decompressGzipBase64(decodedC2.data);
+      }
+      state.cloud2Data = decodedC2;
+      state.cloud2PublishedAt = row.published_at || (decodedC2 && decodedC2.meta && decodedC2.meta.publishedAt) || '';
       safeSetLS(CLOUD2_CACHE_KEY, JSON.stringify({
         savedAt: Date.now(),
         publishedAt: state.cloud2PublishedAt,
-        payload: row.payload
+        payload: decodedC2
       }));
     } catch (err) {
       try {
@@ -2481,6 +2487,7 @@
     }
 
     const items = (Array.isArray(state.cloud2Data.items) ? state.cloud2Data.items : []).filter((it) => {
+      if (state.cloud2Year && state.cloud2Year !== 'all' && String(it.year || '') !== state.cloud2Year) return false;
       const effD = it.daysUntilStockoutFromToday != null ? it.daysUntilStockoutFromToday : it.daysUntilStockout;
       if (state.cloud2Filter === 'urgent') {
         if (!(it.status === 'stocked_out' || (effD !== null && effD <= 30))) return false;
@@ -2492,7 +2499,8 @@
       return tokens.every((t) => hay.includes(t));
     });
 
-    wrap.innerHTML = items.length ? items.map((it, idx) => {
+    const shown = items.slice(0, state.cloud2Limit || 40);
+    wrap.innerHTML = shown.length ? shown.map((it, idx) => {
       const st = statusCloud2Meta(it.status);
       const disc = it.allocationDiscrepancy;
       const effD = it.daysUntilStockoutFromToday != null ? it.daysUntilStockoutFromToday : it.daysUntilStockout;
@@ -2523,10 +2531,14 @@
           </div>
         </div>
       `;
-    }).join('') : '<div class="card empty-state">لا توجد نتائج مطابقة للتصفية الحالية.</div>';
+    }).join('') + (items.length > shown.length ? `<div style="text-align:center;margin:10px 0;"><button type="button" class="btn btn-secondary" id="mob-c2-more">عرض المزيد (${items.length - shown.length} متبقية)</button></div>` : '') : '<div class="card empty-state">لا توجد نتائج مطابقة للتصفية الحالية.</div>';
 
+    const c2More = wrap.querySelector('#mob-c2-more');
+    if (c2More) {
+      c2More.onclick = () => { state.cloud2Limit = (state.cloud2Limit || 40) + 40; renderCloud2ListOnly(); };
+    }
     wrap.querySelectorAll('[data-c2-idx]').forEach((btn) => {
-      btn.onclick = () => openCloud2Detail(items[Number(btn.dataset.c2Idx)]);
+      btn.onclick = () => openCloud2Detail(shown[Number(btn.dataset.c2Idx)]);
     });
   }
 
@@ -2553,6 +2565,7 @@
     }
 
     const m = (state.cloud2Data && state.cloud2Data.meta) || {};
+    const c2Years = Array.from(new Set(((state.cloud2Data && state.cloud2Data.items) || []).map((x) => String(x.year || '').trim()).filter(Boolean))).sort().reverse();
     return `
       ${switchBar}
       ${state.cloud2Offline ? '<div class="offline-banner">⚠ تعذر الاتصال بالسحابة الثانية — يتم عرض آخر نسخة محفوظة محلياً.</div>' : ''}
@@ -2568,7 +2581,10 @@
         <button type="button" class="chip${state.cloud2Filter === 'discrepancy' ? ' active' : ''}" data-c2-filter="discrepancy">فروقات استلام (${fmtNum(m.discrepancyCount)})</button>
         <button type="button" class="chip${state.cloud2Filter === 'institutions' ? ' active' : ''}" data-c2-filter="institutions">المؤسسات (${fmtNum(m.totalInstitutionsTracked)})</button>
       </div>
-      <input type="search" id="mob-c2-search" class="search-input" placeholder="ابحث باسم المؤسسة أو المادة أو الرمز..." value="${escapeHtml(state.cloud2Query)}" autocomplete="off">
+      <div style="display:flex;gap:8px;align-items:center;margin-bottom:8px;">
+        <input type="search" id="mob-c2-search" class="search-input" style="margin:0;flex:1;" placeholder="ابحث باسم المؤسسة أو المادة أو الرمز..." value="${escapeHtml(state.cloud2Query)}" autocomplete="off">
+        ${c2Years.length > 1 ? `<select id="mob-c2-year" class="search-input" style="width:auto;min-width:96px;margin:0;"><option value="all"${state.cloud2Year === 'all' ? ' selected' : ''}>كل السنوات</option>${c2Years.map((y) => `<option value="${escapeHtml(y)}"${state.cloud2Year === y ? ' selected' : ''}>${escapeHtml(y)}</option>`).join('')}</select>` : ''}
+      </div>
       <div id="mob-c2-list-wrap"></div>
     `;
   }
@@ -2626,8 +2642,17 @@
       if (c2Inp) {
         c2Inp.addEventListener('input', () => {
           state.cloud2Query = c2Inp.value;
+          state.cloud2Limit = 40;
           renderCloud2ListOnly();
         });
+      }
+      const c2Yr = document.getElementById('mob-c2-year');
+      if (c2Yr) {
+        c2Yr.onchange = () => {
+          state.cloud2Year = c2Yr.value;
+          state.cloud2Limit = 40;
+          renderCloud2ListOnly();
+        };
       }
       renderCloud2ListOnly();
       return;
