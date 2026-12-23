@@ -417,6 +417,16 @@
 
   async function loadCloud2Analytics() {
     if (!hasCloud2Config() || state.cloud2Loading) return;
+    if (!state.cloud2Data) {
+      try {
+        const cached = JSON.parse(safeGetLS(CLOUD2_CACHE_KEY) || 'null');
+        if (cached && cached.payload && cached.payload.meta) {
+          state.cloud2Data = cached.payload;
+          state.cloud2PublishedAt = cached.publishedAt || '';
+          state.cloud2CachedAt = Number(cached.savedAt) || 0;
+        }
+      } catch (e) {}
+    }
     state.cloud2Loading = true;
     state.cloud2Error = '';
     state.cloud2Offline = false;
@@ -774,15 +784,36 @@
     }
     state.catalogLoading = true;
     catalogNotice = '';
-    if (state.tab === 'home') renderHomeCoverageListOnly();
+    const curSyncedAt = Number((state.summary && state.summary.meta && state.summary.meta.lastSyncedAt) || 0);
     try {
+      // Smart IndexedDB skip: avoid re-downloading 363 KB catalog when lastSyncedAt is unchanged!
+      if (curSyncedAt > 0) {
+        const cachedRec = await idbGet('mobile_catalog');
+        if (cachedRec && cachedRec.payload && Number(cachedRec.syncedAt) === curSyncedAt) {
+          const cachedItems = await decodeCatalogPayload(cachedRec.payload);
+          if (cachedItems && cachedItems.length) {
+            state.catalog = cachedItems;
+            state.catalogLoaded = true;
+            state.catalogLoading = false;
+            refreshActiveDetailFromCatalog();
+            if (state.tab === 'home') loadHomeCoverage(false, true);
+            else if (state.tab === 'alerts') loadAlerts(false);
+            else if (state.tab === 'institutions') {
+              if (state.selectedInst) loadInstitutionDetail(state.selectedInst, false);
+              else loadInstitutionsList();
+            }
+            return;
+          }
+        }
+      }
+      if (state.tab === 'home') renderHomeCoverageListOnly();
       const row = await supabaseReadView(cfg, 'mobile_catalog');
       const pl = row && row.payload;
       const items = await decodeCatalogPayload(pl);
       if (items && items.length) {
         state.catalog = items;
         state.catalogLoaded = true;
-        idbPut('mobile_catalog', { savedAt: Date.now(), payload: pl }).catch(() => {});
+        idbPut('mobile_catalog', { savedAt: Date.now(), syncedAt: curSyncedAt, payload: pl }).catch(() => {});
       } else {
         const fromIdb = await loadCachedCatalogFromIdb();
         if (!fromIdb && state.summary && Array.isArray(state.summary.activeMaterials)) {
@@ -813,6 +844,20 @@
   async function loadSummary() {
     if (state.loading) return;
     const cfg = getEffectiveConfig();
+    // Stale-while-revalidate: paint cached summary instantly (<50ms) while refreshing silently
+    if (!state.summary) {
+      const instant = readCachedSummary();
+      if (instant && instant.payload) {
+        state.summary = instant.payload;
+        state.source = instant.source || 'supabase';
+        state.cachedAt = Number(instant.savedAt) || 0;
+        const yrs = getAvailableYears();
+        const kps = state.summary.kpisByYear || {};
+        if (!state.year || !yrs.includes(state.year) || !kps[state.year] || !kps[state.year].all || Number(kps[state.year].all.totalItems) <= 0) {
+          state.year = pickDefaultYear();
+        }
+      }
+    }
     state.loading = true;
     state.error = '';
     state.offlineCache = false;
@@ -2335,7 +2380,9 @@
       item.hasAnomalyIncrease ? 'تنبيه: ارتفاع رصيد غير مفسّر بين قراءتين' : '',
       item.dateOrderAnomaly ? 'تنبيه: شذوذ في ترتيب التواريخ' : '',
       item.projectedAnnualNeedWithBuffer != null ? `الاحتياج السنوي المتوقع (+هامش أمان): ${fmtNum(item.projectedAnnualNeedWithBuffer)}` : '',
-      item.privateApprovedNeed ? `الاحتياج السنوي المعتمد: ${fmtNum(item.privateApprovedNeed)}` : ''
+      item.privateApprovedNeed ? `الاحتياج السنوي المعتمد: ${fmtNum(item.privateApprovedNeed)}` : '',
+      item.needVariancePct != null ? `الفرق عن الاحتياج المعتمد: ${item.needVariancePct > 0 ? '+' : ''}${fmtPct(item.needVariancePct)}` : '',
+      Number(item.totalDamagedQty) > 0 ? `التالف/المنتهي: ${fmtNum(item.totalDamagedQty)}` : ''
     ];
     return lines.filter(Boolean).join('\n');
   }
@@ -2403,11 +2450,14 @@
     const ivs = Array.isArray(item.intervals) ? item.intervals : [];
     const disc = item.allocationDiscrepancy;
     if (body) {
+      const confMap = { high: { label: 'موثوقية عالية', cls: 'b-ok' }, medium: { label: 'موثوقية متوسطة', cls: 'b-info' }, low: { label: 'تقدير أولي', cls: 'b-warn' } };
+      const confMeta = confMap[item.confidence] || null;
       body.innerHTML = `
         <div class="entry-meta" style="margin-bottom:8px;">
           ${item.materialCode ? `<span class="badge b-muted mono">${escapeHtml(item.materialCode)}</span>` : ''}
           ${item.unit ? `<span>${escapeHtml(item.unit)}</span>` : ''}
           <span class="badge ${st.cls}">${st.label}</span>
+          ${confMeta ? `<span class="badge ${confMeta.cls}">${confMeta.label}</span>` : ''}
         </div>
         <div class="stat-grid">
           <div class="stat-box"><div class="k">المحصص</div><div class="v">${item.privateAllocatedQty != null ? fmtNum(item.privateAllocatedQty) : '—'}</div></div>
@@ -2420,6 +2470,8 @@
           <div class="stat-box"><div class="k">متبقي للنفاذ</div><div class="v c-err">${item.isOverdueStockout ? 'تجاوز النفاذ' : ((item.daysUntilStockoutFromToday != null || item.daysUntilStockout != null) ? fmtNum(item.daysUntilStockoutFromToday != null ? item.daysUntilStockoutFromToday : item.daysUntilStockout) + ' يوم' : '—')}</div></div>
           <div class="stat-box"><div class="k">الاحتياج السنوي</div><div class="v c-info">${item.projectedAnnualNeedWithBuffer != null ? fmtNum(item.projectedAnnualNeedWithBuffer) : '—'}</div></div>
         </div>
+        ${item.needVariancePct != null ? `<div class="sub-item" style="font-weight:800;">نسبة الفرق عن الاحتياج السنوي المعتمد: <span class="${item.needVariancePct > 15 ? 'c-err' : (item.needVariancePct < -15 ? 'c-info' : 'c-ok')}">${item.needVariancePct > 0 ? '+' : ''}${fmtPct(item.needVariancePct)}</span></div>` : ''}
+        ${Number(item.totalDamagedQty) > 0 ? `<div class="sub-item" style="font-weight:800;color:var(--warn);">كمية التالف / منتهي الصلاحية المبلّغة: ${fmtNum(item.totalDamagedQty)}${item.unit ? ' ' + escapeHtml(item.unit) : ''}</div>` : ''}
         ${item.hasAnomalyIncrease ? '<div class="sub-item" style="font-weight:800;color:var(--warn);">⚠ تنبيه: ارتفاع غير مفسّر في الرصيد بين قراءتين.</div>' : ''}
         ${item.dateOrderAnomaly ? '<div class="sub-item" style="font-weight:800;color:var(--err);">⚠ تنبيه: شذوذ في ترتيب التواريخ.</div>' : ''}
         ${disc != null ? `<div class="sub-item" style="font-weight:800;color:${disc === 0 ? 'var(--ok)' : (disc < 0 ? 'var(--err)' : 'var(--info)')};">فرق الاستلام المبلّغ عن التحصيص: ${disc === 0 ? 'مطابق تماماً ✓' : (disc > 0 ? '+' : '') + fmtNum(disc)}</div>` : ''}
