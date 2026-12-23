@@ -2028,10 +2028,10 @@
           : items.map((it) => {
             const bText = it.bucket === 'expired' ? 'منتهي' : (it.bucket === 'd30' ? '≤30 يوم' : (it.bucket === 'd60' ? '≤60 يوم' : '≤90 يوم'));
             const bCls = (it.bucket === 'expired' || it.bucket === 'd30') ? 'b-red' : 'b-amber';
-            return `<div class="list-row" style="padding:10px 8px;border-bottom:1px solid #e2e8f0;display:flex;justify-content:space-between;align-items:center;gap:8px;">
+            return `<div class="list-row" style="padding:10px 8px;border-bottom:1px solid var(--border);display:flex;justify-content:space-between;align-items:center;gap:8px;color:var(--text);">
               <div>
                 <div style="font-weight:800;font-size:13px;">${escapeHtml(it.name || it.code || '-')}</div>
-                <div style="font-size:11px;color:#64748b;">وجبة: ${escapeHtml(it.batchNo || '-')} • نفاذ: ${escapeHtml(it.expiryDate || '-')} • الكمية: ${fmtNum(it.qty)}</div>
+                <div style="font-size:11px;color:var(--muted);">وجبة: ${escapeHtml(it.batchNo || '-')} • نفاذ: ${escapeHtml(it.expiryDate || '-')} • الكمية: ${fmtNum(it.qty)}</div>
               </div>
               <span class="badge ${bCls}">${bText} (${fmtNum(it.daysLeft)}ي)</span>
             </div>`;
@@ -2040,10 +2040,10 @@
         const wrap = document.createElement('div');
         wrap.id = 'mob-fefo-drawer';
         wrap.style.cssText = 'position:fixed;inset:0;background:rgba(15,23,42,.55);z-index:9999;display:flex;align-items:flex-end;justify-content:center;';
-        wrap.innerHTML = `<div style="background:#fff;width:100%;max-width:640px;max-height:80vh;border-radius:18px 18px 0 0;display:flex;flex-direction:column;overflow:hidden;">
-          <div style="padding:14px 16px;border-bottom:1px solid #e2e8f0;display:flex;justify-content:space-between;align-items:center;font-weight:900;">
+        wrap.innerHTML = `<div style="background:var(--surface);color:var(--text);width:100%;max-width:640px;max-height:80vh;border-radius:18px 18px 0 0;display:flex;flex-direction:column;overflow:hidden;">
+          <div style="padding:14px 16px;border-bottom:1px solid var(--border);display:flex;justify-content:space-between;align-items:center;font-weight:900;">
             <span>⚠️ وجبات قرب انتهاء الصلاحية (FEFO 30/60/90)</span>
-            <button type="button" id="mob-fefo-close" style="border:none;background:#f1f5f9;border-radius:8px;padding:4px 10px;font-weight:800;cursor:pointer;">إغلاق</button>
+            <button type="button" id="mob-fefo-close" style="border:1px solid var(--border);background:var(--surface-2);color:var(--text);border-radius:8px;padding:4px 10px;font-weight:800;cursor:pointer;">إغلاق</button>
           </div>
           <div style="overflow-y:auto;padding:8px 14px 20px;">${body}</div>
         </div>`;
@@ -2321,7 +2321,13 @@
       item.consumedQty != null ? `الكمية المصروفة فعلياً: ${fmtNum(item.consumedQty)}` : '',
       item.lastRemainingQty != null ? `الكمية المتبقية: ${fmtNum(item.lastRemainingQty)}${item.remainingPctOfReceived != null ? ' (' + fmtPct(item.remainingPctOfReceived) + ')' : ''}` : '',
       item.adc != null ? `معدل الصرف: ${fmtNum(item.adc)} / يوم | ${fmtNum(item.amc)} / شهر` : '',
-      item.daysUntilStockout != null ? `المدة المتبقية للنفاذ: ${fmtNum(item.daysUntilStockout)} يوم (${item.expectedRunOutDate || ''})` : '',
+      item.isOverdueStockout
+        ? `المدة المتبقية للنفاذ: تجاوز موعد النفاذ منذ ${fmtNum(Math.abs(item.daysUntilStockoutFromToday || 0))} يوم (${item.expectedRunOutDate || ''})`
+        : ((item.daysUntilStockoutFromToday != null || item.daysUntilStockout != null)
+          ? `المدة المتبقية للنفاذ: ${fmtNum(item.daysUntilStockoutFromToday != null ? item.daysUntilStockoutFromToday : item.daysUntilStockout)} يوم (${item.expectedRunOutDate || ''})`
+          : ''),
+      item.hasAnomalyIncrease ? 'تنبيه: ارتفاع رصيد غير مفسّر بين قراءتين' : '',
+      item.dateOrderAnomaly ? 'تنبيه: شذوذ في ترتيب التواريخ' : '',
       item.projectedAnnualNeedWithBuffer != null ? `الاحتياج السنوي المتوقع (+هامش أمان): ${fmtNum(item.projectedAnnualNeedWithBuffer)}` : '',
       item.privateApprovedNeed ? `الاحتياج السنوي المعتمد: ${fmtNum(item.privateApprovedNeed)}` : ''
     ];
@@ -2405,9 +2411,11 @@
         </div>
         <div class="stat-grid-3" style="margin-top:8px;">
           <div class="stat-box"><div class="k">الصرف اليومي</div><div class="v">${item.adc != null ? fmtNum(item.adc) : '—'}</div></div>
-          <div class="stat-box"><div class="k">متبقي للنفاذ</div><div class="v c-err">${item.daysUntilStockout != null ? fmtNum(item.daysUntilStockout) + ' يوم' : '—'}</div></div>
+          <div class="stat-box"><div class="k">متبقي للنفاذ</div><div class="v c-err">${item.isOverdueStockout ? 'تجاوز النفاذ' : ((item.daysUntilStockoutFromToday != null || item.daysUntilStockout != null) ? fmtNum(item.daysUntilStockoutFromToday != null ? item.daysUntilStockoutFromToday : item.daysUntilStockout) + ' يوم' : '—')}</div></div>
           <div class="stat-box"><div class="k">الاحتياج السنوي</div><div class="v c-info">${item.projectedAnnualNeedWithBuffer != null ? fmtNum(item.projectedAnnualNeedWithBuffer) : '—'}</div></div>
         </div>
+        ${item.hasAnomalyIncrease ? '<div class="sub-item" style="font-weight:800;color:var(--warn);">⚠ تنبيه: ارتفاع غير مفسّر في الرصيد بين قراءتين.</div>' : ''}
+        ${item.dateOrderAnomaly ? '<div class="sub-item" style="font-weight:800;color:var(--err);">⚠ تنبيه: شذوذ في ترتيب التواريخ.</div>' : ''}
         ${disc != null ? `<div class="sub-item" style="font-weight:800;color:${disc === 0 ? 'var(--ok)' : (disc < 0 ? 'var(--err)' : 'var(--info)')};">فرق الاستلام المبلّغ عن التحصيص: ${disc === 0 ? 'مطابق تماماً ✓' : (disc > 0 ? '+' : '') + fmtNum(disc)}</div>` : ''}
         ${item.expectedRunOutDate ? `<div class="sub-item">تاريخ النفاذ المتوقع: <b class="mono">${escapeHtml(item.expectedRunOutDate)}</b>${item.nextStageDueDate ? ` | الاستعلام القادم: <b class="mono">${escapeHtml(item.nextStageDueDate)}</b>` : ''}</div>` : ''}
         ${buildCloud2BurnDownSvg(item)}
@@ -2473,8 +2481,9 @@
     }
 
     const items = (Array.isArray(state.cloud2Data.items) ? state.cloud2Data.items : []).filter((it) => {
+      const effD = it.daysUntilStockoutFromToday != null ? it.daysUntilStockoutFromToday : it.daysUntilStockout;
       if (state.cloud2Filter === 'urgent') {
-        if (!(it.status === 'stocked_out' || (it.daysUntilStockout !== null && it.daysUntilStockout <= 30))) return false;
+        if (!(it.status === 'stocked_out' || (effD !== null && effD <= 30))) return false;
       } else if (state.cloud2Filter === 'discrepancy') {
         if (!(it.allocationDiscrepancy !== null && Math.abs(it.allocationDiscrepancy) > 0)) return false;
       }
@@ -2486,6 +2495,7 @@
     wrap.innerHTML = items.length ? items.map((it, idx) => {
       const st = statusCloud2Meta(it.status);
       const disc = it.allocationDiscrepancy;
+      const effD = it.daysUntilStockoutFromToday != null ? it.daysUntilStockoutFromToday : it.daysUntilStockout;
       return `
         <div class="card">
           <div class="entry-head">
@@ -2495,6 +2505,8 @@
                 <span><b>🏥 ${escapeHtml(it.institutionName)}</b></span>
                 ${it.materialCode ? `<span class="mono">${escapeHtml(it.materialCode)}</span>` : ''}
                 <span class="badge ${st.cls}">${st.label}</span>
+                ${it.hasAnomalyIncrease ? '<span class="badge b-warn">⚠ ارتفاع رصيد</span>' : ''}
+                ${it.dateOrderAnomaly ? '<span class="badge b-err">⚠ شذوذ تاريخ</span>' : ''}
               </div>
             </div>
             <button type="button" class="detail-btn" data-c2-idx="${idx}">التفاصيل</button>
@@ -2502,7 +2514,7 @@
           <div class="stat-grid">
             <div class="stat-box"><div class="k">المستلم المبلّغ</div><div class="v c-ok">${it.initialReportedQty != null ? fmtNum(it.initialReportedQty) : '—'}</div></div>
             <div class="stat-box"><div class="k">المتبقي</div><div class="v c-teal">${it.lastRemainingQty != null ? fmtNum(it.lastRemainingQty) : '—'}</div></div>
-            <div class="stat-box"><div class="k">للنفاذ</div><div class="v ${it.daysUntilStockout != null && it.daysUntilStockout <= 30 ? 'c-err' : ''}">${it.daysUntilStockout != null ? fmtNum(it.daysUntilStockout) + ' ي' : '—'}</div></div>
+            <div class="stat-box"><div class="k">للنفاذ</div><div class="v ${effD != null && effD <= 30 ? 'c-err' : ''}">${it.isOverdueStockout ? 'تجاوز النفاذ' : (effD != null ? fmtNum(effD) + ' ي' : '—')}</div></div>
             <div class="stat-box"><div class="k">سنوي متوقع</div><div class="v c-info">${it.projectedAnnualNeedWithBuffer != null ? fmtNum(it.projectedAnnualNeedWithBuffer) : '—'}</div></div>
           </div>
           <div class="entry-meta" style="margin-top:6px;justify-content:space-between;">
