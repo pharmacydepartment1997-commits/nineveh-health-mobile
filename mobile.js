@@ -447,7 +447,7 @@
       });
       if (resp.status === 404) {
         state.cloud2Data = null;
-        state.cloud2Error = 'بانتظار تفعيل جدول الإحصائيات العامة (nh_public_analytics_views) ونشر أول ملخص من لوحة المدير.';
+        state.cloud2Error = 'بانتظار تفعيل وتحديث تقارير الصرف الفعلي من قسم الصيدلة.';
         return;
       }
       if (!resp.ok) throw new Error('HTTP ' + resp.status);
@@ -455,7 +455,7 @@
       const row = Array.isArray(rows) ? rows[0] : rows;
       if (!row || !row.payload || !row.payload.meta) {
         state.cloud2Data = null;
-        state.cloud2Error = 'لم يُنشر أي ملخص من لوحة المدير بعد — اضغط «نشر الإحصائيات لنافذة المراقبين» من حاسوب المدير.';
+        state.cloud2Error = 'لم يُنشر أي موقف صرف فعلي بعد — يرجى المحاولة لاحقاً.';
         return;
       }
       let decodedC2 = row.payload;
@@ -479,10 +479,10 @@
           state.cloud2CachedAt = Number(cached.savedAt) || 0;
           state.cloud2Error = '';
         } else {
-          state.cloud2Error = 'تعذر جلب إحصائيات السحابة الثانية حالياً — تأكد من الاتصال أو تفعيل جدول الإحصائيات العامة.';
+          state.cloud2Error = 'تعذر تحديث بيانات الصرف الفعلي حالياً — يرجى التحقق من اتصال الإنترنت.';
         }
       } catch (e) {
-        state.cloud2Error = 'تعذر جلب إحصائيات السحابة الثانية حالياً.';
+        state.cloud2Error = 'تعذر تحديث بيانات الصرف الفعلي حالياً.';
       }
     } finally {
       state.cloud2Loading = false;
@@ -1319,7 +1319,7 @@
     }
     if (srcEl) {
       if (state.offlineCache) srcEl.textContent = 'نسخة محفوظة بدون اتصال';
-      else if (state.source === 'supabase') srcEl.textContent = 'Supabase مباشر';
+      else if (state.source === 'supabase') srcEl.textContent = 'اتصال مباشر';
       else if (state.source === 'server') srcEl.textContent = 'خادم محلي';
       else srcEl.textContent = 'غير متصل';
     }
@@ -1557,7 +1557,7 @@
     if (!listEl) return;
 
     const hintBanner = state.catalogLoading
-      ? '<div class="sub-item" style="text-align:center;color:var(--muted);margin-bottom:8px;">جاري تحميل الفهرس الكامل من السحابة...</div>'
+      ? '<div class="sub-item" style="text-align:center;color:var(--muted);margin-bottom:8px;">جاري تحميل الفهرس الكامل...</div>'
       : (catalogNotice ? `<div class="sub-item" style="color:var(--warn);margin-bottom:8px;">⚠ ${escapeHtml(catalogNotice)}</div>` : '');
 
     if (state.homeCovLoading && !state.homeCovItems.length) {
@@ -1762,7 +1762,7 @@
         <div class="kpi-card"><div class="kpi-label">فائض (&gt;100%)</div><div class="kpi-val c-info">${fmtNum(kpi.surplusItems)}</div></div>
       </div>
       <div class="chips" style="margin-bottom:10px;">${subChips}</div>
-      ${state.catalogLoading ? '<div class="card empty-state">جاري تحميل الفهرس الكامل من السحابة...</div>' : ''}
+      ${state.catalogLoading ? '<div class="card empty-state">جاري تحميل الفهرس الكامل...</div>' : ''}
       <div id="mob-alerts-list-wrap"></div>
     `;
   }
@@ -2300,9 +2300,10 @@
 
     return `
       ${renderInstallBanner()}
-      <div class="card" style="text-align:center;padding:14px 12px;margin-bottom:12px;">
-        <div style="font-size:15.5px;font-weight:900;">بوابة المتابعة والرقابة الموحّدة</div>
-        <div style="font-size:12px;color:var(--muted);margin-top:3px;">اختر السحابة المطلوبة لمتابعة المواقف والإحصائيات (قراءة فقط — بدون PIN)</div>
+      <div class="card" style="text-align:center;padding:18px 14px;margin-bottom:12px;">
+        <img src="./assets/icon-192.png?v=20261226" alt="شعار صحة نينوى" style="width:68px;height:68px;border-radius:18px;border:2px solid rgba(245,200,76,0.65);box-shadow:0 6px 18px rgba(15,41,66,0.25);margin:0 auto 10px;display:block;object-fit:cover;">
+        <div style="font-size:16px;font-weight:900;">بوابة المتابعة والرقابة الموحّدة</div>
+        <div style="font-size:12px;color:var(--muted);margin-top:3px;">اختر القسم المطلوب لمتابعة المواقف والإحصائيات (قراءة فقط)</div>
       </div>
 
       <div class="portal-grid">
@@ -2310,8 +2311,8 @@
           <div style="display:flex;align-items:center;gap:10px;">
             <span class="portal-ico">📦</span>
             <div style="min-width:0;">
-              <div class="portal-title">السحابة الأولى — موقف الصيدلة</div>
-              <div style="font-size:11px;color:var(--teal-text);font-weight:800;">إحصائيات ومواقف البرنامج الأول</div>
+              <div class="portal-title">موقف الاحتياج والتحصيص</div>
+              <div style="font-size:11px;color:var(--teal-text);font-weight:800;">قسم الصيدلة — الوارد، التغطية، والمؤسسات</div>
             </div>
           </div>
           <div class="portal-desc">آخر المواد المستلمة خلال 30 يوماً، نسب التغطية، المؤسسات، المؤشرات، الصلاحية والاحتياطي (FEFO)، والتحقق من الكشوفات عبر رمز QR.</div>
@@ -2322,15 +2323,15 @@
                  <span class="badge b-muted">${fmtNum(c1Meta.totalCatalogMaterialsCount || c1Kpi.totalItems)} مادة</span>`
               : (state.loading ? '<span class="badge b-warn">جاري تحميل الملخص...</span>' : '<span class="badge b-muted">جاهز للفتح</span>')}
           </div>
-          <div class="portal-cta">الدخول إلى السحابة الأولى ←</div>
+          <div class="portal-cta">الدخول إلى موقف الصيدلة ←</div>
         </button>
 
         <button type="button" class="portal-card c2" id="mob-enter-cloud2">
           <div style="display:flex;align-items:center;gap:10px;">
             <span class="portal-ico">📈</span>
             <div style="min-width:0;">
-              <div class="portal-title">السحابة الثانية — نتائج المخولين</div>
-              <div style="font-size:11px;color:#4f46e5;font-weight:800;">إحصائيات الصرف الفعلي والتنبؤ</div>
+              <div class="portal-title">موقف الصرف الفعلي والتنبؤ</div>
+              <div style="font-size:11px;color:#4f46e5;font-weight:800;">تقارير مخولي المؤسسات الصحية</div>
             </div>
           </div>
           <div class="portal-desc">متابعة الاستلام الفعلي المبلّغ من مخولي المؤسسات، فروقات التحصيص، معدل الصرف اليومي/الشهري، موعد النفاذ المتوقع، والاحتياج السنوي المتوقع.</div>
@@ -2341,10 +2342,10 @@
                  <span class="badge b-warn">فروقات: ${fmtNum(c2Meta.discrepancyCount)}</span>`
               : (state.cloud2Loading
                 ? '<span class="badge b-warn">جاري تحميل النتائج...</span>'
-                : '<span class="badge b-muted">بانتظار أول نشر من المدير</span>')}
+                : '<span class="badge b-muted">بانتظار تحديث الموقف</span>')}
           </div>
-          ${c2Pub ? `<div style="font-size:10.5px;color:var(--muted);">آخر نشر من حاسوب المدير: ${escapeHtml(c2Pub)}</div>` : ''}
-          <div class="portal-cta">الدخول إلى السحابة الثانية ←</div>
+          ${c2Pub ? `<div style="font-size:10.5px;color:var(--muted);">آخر تحديث للموقف: ${escapeHtml(c2Pub)}</div>` : ''}
+          <div class="portal-cta">الدخول إلى الصرف الفعلي ←</div>
         </button>
       </div>
     `;
@@ -2598,18 +2599,18 @@
     const pubStr = state.cloud2PublishedAt ? fmtBaghdadTime(Date.parse(state.cloud2PublishedAt)) : '';
     const switchBar = `
       <div class="portal-switch-bar">
-        <button type="button" class="portal-switch-btn" id="mob-switch-c1">📦 السحابة الأولى (الصيدلة)</button>
-        <button type="button" class="portal-switch-btn active-c2" id="mob-switch-c2">📈 السحابة الثانية (المخولون)</button>
+        <button type="button" class="portal-switch-btn" id="mob-switch-c1">📦 موقف الصيدلة</button>
+        <button type="button" class="portal-switch-btn active-c2" id="mob-switch-c2">📈 الصرف الفعلي</button>
       </div>
     `;
 
     if (state.cloud2Loading && !state.cloud2Data) {
-      return switchBar + '<div class="card empty-state">جاري تحميل إحصائيات ونتائج مخولي المؤسسات من السحابة الثانية...</div>';
+      return switchBar + '<div class="card empty-state">جاري تحميل إحصائيات الصرف الفعلي وتقارير المؤسسات...</div>';
     }
     if (state.cloud2Error && !state.cloud2Data) {
       return switchBar + `
         <div class="card empty-state">
-          <div style="font-weight:900;color:var(--warn);margin-bottom:6px;">لا توجد بيانات منشورة بعد في السحابة الثانية</div>
+          <div style="font-weight:900;color:var(--warn);margin-bottom:6px;">لا توجد بيانات صرف منشورة بعد</div>
           <div style="font-size:12px;margin-bottom:12px;">${escapeHtml(state.cloud2Error)}</div>
           <button type="button" class="btn btn-primary" id="mob-c2-retry">إعادة التحقق</button>
         </div>
@@ -2620,8 +2621,8 @@
     const c2Years = Array.from(new Set(((state.cloud2Data && state.cloud2Data.items) || []).map((x) => String(x.year || '').trim()).filter(Boolean))).sort().reverse();
     return `
       ${switchBar}
-      ${state.cloud2Offline ? '<div class="offline-banner">⚠ تعذر الاتصال بالسحابة الثانية — يتم عرض آخر نسخة محفوظة محلياً.</div>' : ''}
-      ${pubStr ? `<div style="font-size:11px;color:var(--muted);margin-bottom:8px;text-align:center;">آخر نشر للإحصائيات من حاسوب المدير: <b>${escapeHtml(pubStr)}</b></div>` : ''}
+      ${state.cloud2Offline ? '<div class="offline-banner">⚠ وضع عدم الاتصال — يتم عرض آخر نسخة محفوظة محلياً.</div>' : ''}
+      ${pubStr ? `<div style="font-size:11px;color:var(--muted);margin-bottom:8px;text-align:center;">آخر تحديث للإحصائيات: <b>${escapeHtml(pubStr)}</b></div>` : ''}
       <div class="kpi-grid">
         <div class="kpi-card"><div class="kpi-label">إجمالي الدورات</div><div class="kpi-val">${fmtNum(m.totalCycles)}</div><div class="kpi-sub">${fmtNum(m.totalInstitutionsTracked)} مؤسسة</div></div>
         <div class="kpi-card"><div class="kpi-label">قريبة النفاذ (≤30 ي)</div><div class="kpi-val c-err">${fmtNum(m.nearStockout30d)}</div><div class="kpi-sub">نفدت: ${fmtNum(m.stockedOutCycles)}</div></div>
@@ -2725,7 +2726,7 @@
           <div style="font-size:12px;margin-bottom:12px;">${escapeHtml(state.error)}</div>
           <div style="display:flex;gap:8px;justify-content:center;flex-wrap:wrap;">
             <button type="button" class="btn btn-primary" id="mob-retry-btn">إعادة المحاولة</button>
-            <button type="button" class="btn btn-secondary" id="mob-open-cfg-err-btn">إعدادات Supabase</button>
+            <button type="button" class="btn btn-secondary" id="mob-open-cfg-err-btn">إعدادات الاتصال</button>
           </div>
         </div>
       `;
@@ -2775,7 +2776,7 @@
     if (hintEl) {
       hintEl.textContent = (typeof hintMsg === 'string' && hintMsg)
         ? hintMsg
-        : (cfg.fromPreset ? 'متصل تلقائياً بسحابة Supabase المُعدّة للنشر السحابي المستقل (قراءة فقط).' : '');
+        : (cfg.fromPreset ? 'متصل تلقائياً بالخدمة السحابية للقراءة فقط.' : '');
     }
     if (ov) ov.classList.remove('hidden');
     if (wasHidden) {

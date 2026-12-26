@@ -1,32 +1,26 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 120" width="120" height="120">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128">
   <defs>
-    <linearGradient id="grad1" x1="0%" y1="0%" x2="100%" y2="100%">
-      <stop offset="0%" style="stop-color:#0f2942;stop-opacity:1" />
-      <stop offset="100%" style="stop-color:#0d9488;stop-opacity:1" />
+    <radialGradient id="nhBg" cx="50%" cy="42%" r="65%">
+      <stop offset="0%" stop-color="#0f5a60"/>
+      <stop offset="62%" stop-color="#0b2d45"/>
+      <stop offset="100%" stop-color="#071a2d"/>
+    </radialGradient>
+    <linearGradient id="nhGold" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#fde68a"/>
+      <stop offset="50%" stop-color="#f5c84c"/>
+      <stop offset="100%" stop-color="#b45309"/>
     </linearGradient>
-    <linearGradient id="goldGrad" x1="0%" y1="0%" x2="100%" y2="100%">
-      <stop offset="0%" style="stop-color:#fbbf24;stop-opacity:1" />
-      <stop offset="100%" style="stop-color:#d97706;stop-opacity:1" />
+    <linearGradient id="nhShield" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#14b8a6" stop-opacity="0.9"/>
+      <stop offset="100%" stop-color="#0f4c5c" stop-opacity="0.95"/>
     </linearGradient>
   </defs>
-  
-  <!-- Outer Ring -->
-  <circle cx="60" cy="60" r="56" fill="url(#grad1)" stroke="url(#goldGrad)" stroke-width="3"/>
-  <circle cx="60" cy="60" r="50" fill="none" stroke="#ffffff" stroke-dasharray="3,3" stroke-width="1.5" opacity="0.6"/>
-  
-  <!-- Inner Badge Background -->
-  <circle cx="60" cy="60" r="44" fill="#ffffff"/>
-  
-  <!-- Medical Cross / Crescents -->
-  <path d="M54 32 h12 v16 h16 v12 h-16 v16 h-12 v-16 h-16 v-12 h16 z" fill="#0d9488" opacity="0.95"/>
-  <path d="M57 35 h6 v19 h19 v6 h-19 v19 h-6 v-19 h-19 v-6 h19 z" fill="#0f2942"/>
-  
-  <!-- Caduceus / Rod of Asclepius & Olive Wreath -->
-  <circle cx="60" cy="60" r="9" fill="url(#goldGrad)"/>
-  <path d="M60 22 v8 M60 82 v8 M22 60 h8 M90 60 h8" stroke="url(#goldGrad)" stroke-width="2" stroke-linecap="round"/>
-  
-  <!-- Stars -->
-  <circle cx="36" cy="36" r="2.5" fill="#d97706"/>
-  <circle cx="84" cy="36" r="2.5" fill="#d97706"/>
-  <circle cx="60" cy="94" r="3" fill="#0f2942"/>
+  <rect width="128" height="128" rx="28" fill="url(#nhBg)"/>
+  <circle cx="64" cy="64" r="50" fill="none" stroke="url(#nhGold)" stroke-width="3.5"/>
+  <circle cx="64" cy="64" r="44" fill="none" stroke="url(#nhGold)" stroke-width="1" stroke-dasharray="2.5,3.5" opacity="0.75"/>
+  <path d="M64 26 L90 36 V60 C90 78 78 91 64 99 C50 91 38 78 38 60 V36 Z" fill="url(#nhShield)" stroke="url(#nhGold)" stroke-width="2.5" stroke-linejoin="round"/>
+  <path d="M49 53 H79 C79 65 72 71 64 71 C56 71 49 65 49 53 Z" fill="#fef3c7" stroke="#b45309" stroke-width="1.2"/>
+  <rect x="61.5" y="70" width="5" height="14" rx="2" fill="#fef3c7"/>
+  <rect x="54" y="83" width="20" height="4" rx="2" fill="url(#nhGold)"/>
+  <path d="M60 44 C66 40 72 44 68 52 C65 57 57 59 58 65 C59 70 70 71 68 77 C66 81 60 82 59 83" fill="none" stroke="url(#nhGold)" stroke-width="3.2" stroke-linecap="round"/>
 </svg>
