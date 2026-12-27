@@ -1381,13 +1381,14 @@
 
   function renderFilterControls() {
     const years = getAvailableYears();
-    const yrOpts = years.map((y) => `<option value="${escapeHtml(y)}"${y === state.year ? ' selected' : ''}>سنة ${escapeHtml(y)}</option>`).join('');
+    const yrOpts = `<option value=""${!state.year ? ' selected' : ''}>كل السنوات</option>` +
+      years.map((y) => `<option value="${escapeHtml(y)}"${y === state.year ? ' selected' : ''}>سنة ${escapeHtml(y)}</option>`).join('');
     const catChips = Object.keys(CAT_LABELS).map((c) => (
       `<button type="button" class="chip${state.category === c ? ' active' : ''}" data-cat="${c}">${CAT_LABELS[c]}</button>`
     )).join('');
     return `
       <div class="filters-bar">
-        ${years.length ? `<select class="select-sm" id="mob-year-select" aria-label="اختر السنة">${yrOpts}</select>` : ''}
+        ${(years.length && state.tab !== 'home') ? `<select class="select-sm" id="mob-year-select" aria-label="اختر السنة">${yrOpts}</select>` : ''}
         <div class="chips" style="flex:1">${catChips}</div>
       </div>
     `;
@@ -2565,13 +2566,17 @@
     if (body) {
       const confMap = { high: { label: 'موثوقية عالية', cls: 'b-ok' }, medium: { label: 'موثوقية متوسطة', cls: 'b-info' }, low: { label: 'تقدير أولي', cls: 'b-warn' } };
       const confMeta = confMap[item.confidence] || null;
+      const srcMap = { purchase: 'مشتريات فرعية', transfer: 'مناقلة', stock_check: 'جرد رصيد حالي' };
+      const srcLbl = (item.sourceType && srcMap[item.sourceType]) ? srcMap[item.sourceType] : '';
       body.innerHTML = `
         <div class="entry-meta" style="margin-bottom:8px;">
           ${item.materialCode ? `<span class="badge b-muted mono">${escapeHtml(item.materialCode)}</span>` : ''}
           ${item.unit ? `<span>${escapeHtml(item.unit)}</span>` : ''}
+          ${srcLbl ? `<span class="badge b-warn">${escapeHtml(srcLbl)}</span>` : ''}
           <span class="badge ${st.cls}">${st.label}</span>
           ${confMeta ? `<span class="badge ${confMeta.cls}">${confMeta.label}</span>` : ''}
         </div>
+        ${Number(item.openingStockQty) > 0 ? `<div class="sub-item" style="font-weight:800;">الرصيد السابق قبل الاستلام: <b class="c-teal">${fmtNum(item.openingStockQty)}</b>${item.unit ? ' ' + escapeHtml(item.unit) : ''}</div>` : ''}
         <div class="stat-grid">
           <div class="stat-box"><div class="k">المحصص</div><div class="v">${item.privateAllocatedQty != null ? fmtNum(item.privateAllocatedQty) : '—'}</div></div>
           <div class="stat-box"><div class="k">المستلم المبلّغ</div><div class="v c-ok">${item.initialReportedQty != null ? fmtNum(item.initialReportedQty) : '—'}</div></div>
@@ -3167,6 +3172,13 @@
     }
 
     if ('serviceWorker' in navigator && /^https?:$/i.test(window.location.protocol)) {
+      const hadSwCtrl = Boolean(navigator.serviceWorker.controller);
+      let swReloading = false;
+      navigator.serviceWorker.addEventListener('controllerchange', () => {
+        if (!hadSwCtrl || swReloading) return;
+        swReloading = true;
+        window.location.reload();
+      });
       navigator.serviceWorker.register('./mobile-sw.js', { updateViaCache: 'none' })
         .then((reg) => { try { reg.update(); } catch (e) {} })
         .catch(() => {});
