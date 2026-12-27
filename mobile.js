@@ -1439,14 +1439,20 @@
         }];
       }
       const dKey = registerDetail(refObj);
+      const cumRec = Number(it.cumulativeReceived !== undefined ? it.cumulativeReceived : it.receivedQty) || 0;
+      const appNeed = Number(it.approvedNeed) || 0;
+      const rem100 = Math.max(0, appNeed - cumRec);
       return `
         <div class="recent-row">
           <div style="min-width:0;flex:1;">
             <div class="entry-title">${escapeHtml(it.name || it.code || 'مادة')}</div>
             <div class="entry-meta">
               ${it.code ? `<span class="mono">${escapeHtml(it.code)}</span>` : ''}
+              ${it.year ? `<span class="badge b-muted">سنة ${escapeHtml(it.year)}</span>` : ''}
               <span><b>${fmtDateAr(it.voucherDate)}</b></span>
-              <span>المستلم: <b class="c-ok">${fmtNum(it.receivedQty)}</b> ${escapeHtml(it.unit || '')}</span>
+              <span>الوجبة: <b class="c-ok">${fmtNum(it.receivedQty)}</b> ${escapeHtml(it.unit || '')}</span>
+              ${appNeed > 0 ? `<span>المتراكم: <b class="c-teal">${fmtNum(cumRec)}</b> / ${fmtNum(appNeed)}</span>` : ''}
+              ${appNeed > 0 ? (rem100 > 0 ? `<span>المتبقي لـ 100%: <b class="c-err">${fmtNum(rem100)}</b></span>` : `<span class="badge b-ok">✓ مكتمل 100%</span>`) : ''}
               ${docLabel ? `<span>${escapeHtml(docLabel)}</span>` : ''}
               ${it.batchNo ? `<span>وجبة: ${escapeHtml(it.batchNo)}</span>` : ''}
               ${it.expiryDate ? `<span>نفاذ: ${fmtDateAr(it.expiryDate)}</span>` : ''}
@@ -1470,11 +1476,27 @@
         </button>`
       : '';
 
+    const qYears = getAvailableYears();
+    const qYearOpts = `<option value=""${!state.year ? ' selected' : ''}>كل السنوات</option>` +
+      qYears.map((y) => `<option value="${escapeHtml(y)}"${y === state.year ? ' selected' : ''}>احتياج سنة ${escapeHtml(y)}</option>`).join('');
+
     return `
       ${renderOfflineBanner()}
       ${renderInstallBanner()}
       ${renderFilterControls()}
       ${fefoStripHtml}
+
+      <section class="card" id="mob-quick-search-card" style="padding:12px;margin-bottom:12px;border:1.5px solid rgba(13,148,136,0.35);">
+        <div style="font-size:12.5px;font-weight:900;color:var(--teal-text);margin-bottom:8px;">🔎 البحث السريع في المواد — الاستلام المتراكم والمتبقي لإكمال 100%</div>
+        <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+          <select class="select-sm" id="mob-quick-year-select" aria-label="اختر سنة الاحتياج" style="min-width:132px;">${qYearOpts}</select>
+          <div class="search-wrap" style="flex:1;min-width:190px;margin:0;">
+            <input type="search" id="mob-quick-search-input" class="search-input" style="margin:0;" placeholder="ابحث باسم المادة أو الرمز الوطني أو كيماديا..." value="${escapeHtml(state.homeCovQuery)}" autocomplete="off">
+            <button type="button" class="search-clear-btn${state.homeCovQuery ? '' : ' hidden'}" id="mob-quick-search-clear" aria-label="مسح البحث">×</button>
+          </div>
+        </div>
+        <div id="mob-quick-search-results" style="margin-top:8px;"></div>
+      </section>
 
       <section class="home-panel" id="mob-panel-recent30" aria-label="آخر المواد المستلمة خلال 30 يوماً">
         <div class="home-panel-head">
@@ -1519,8 +1541,22 @@
 
   function renderCoverageRowHtml(m) {
     const st = statusMeta(m.status);
-    const pct = Math.max(0, Math.min(100, Number(m.coveragePct) || 0));
+    const approved = Math.max(0, Number(m.approvedNeed) || 0);
+    const received = Math.max(0, Number(m.receivedQty) || 0);
+    const remTo100 = Math.max(0, approved - received);
+    const surplusQty = (approved > 0 && received > approved) ? (received - approved) : 0;
+    const rawPct = approved > 0 ? (received / approved) * 100 : (Number(m.coveragePct) || 0);
+    const remPctTo100 = approved > 0 ? Math.max(0, 100 - rawPct) : 0;
+    const pct = Math.max(0, Math.min(100, rawPct));
+    const unitTxt = m.unit ? (' ' + escapeHtml(m.unit)) : '';
     const dKey = registerDetail(m);
+    const completionLine = approved > 0
+      ? (remTo100 > 0
+          ? `<span class="c-err">متبقي لإكمال 100%: <b>${fmtNum(remTo100)}</b>${unitTxt} (${fmtPct(remPctTo100)})</span>`
+          : (surplusQty > 0
+              ? `<span class="c-info">✓ اكتملت الحصة 100% (فائض +${fmtNum(surplusQty)}${unitTxt})</span>`
+              : `<span class="c-ok">✓ اكتملت الحصة 100% بالكامل</span>`))
+      : `<span style="color:var(--muted);">بدون احتياج معتمد مسجل</span>`;
     return `
       <div class="cov-row">
         <div class="entry-head">
@@ -1529,6 +1565,7 @@
             <div class="entry-meta">
               ${m.code ? `<span class="mono">${escapeHtml(m.code)}</span>` : ''}
               ${m.kimadiaCode ? `<span class="badge b-muted mono">K: ${escapeHtml(m.kimadiaCode)}</span>` : ''}
+              ${m.year ? `<span class="badge b-muted">سنة ${escapeHtml(m.year)}</span>` : ''}
               <span>${escapeHtml(CAT_LABELS[m.category] || m.category || '')}</span>
               ${m.unit ? `<span>${escapeHtml(m.unit)}</span>` : ''}
               <span class="badge ${st.cls}">${st.label}</span>
@@ -1536,24 +1573,55 @@
           </div>
           <button type="button" class="detail-btn" data-open-detail="${escapeHtml(dKey)}">التفاصيل</button>
         </div>
-        <div class="stat-grid-3">
-          <div class="stat-box"><div class="k">نسبة التغطية</div><div class="v c-teal">${fmtPct(m.coveragePct)}</div></div>
-          <div class="stat-box"><div class="k">الكمية المستلمة</div><div class="v c-ok">${fmtNum(m.receivedQty)}</div></div>
-          <div class="stat-box"><div class="k">الكمية المتبقية</div><div class="v c-err">${fmtNum(m.remainingQty)}</div></div>
+        <div class="stat-grid">
+          <div class="stat-box"><div class="k">الاحتياج المعتمد</div><div class="v">${fmtNum(approved)}</div></div>
+          <div class="stat-box"><div class="k">الاستلام المتراكم</div><div class="v c-ok">${fmtNum(received)}</div></div>
+          <div class="stat-box"><div class="k">المتبقي لـ 100%</div><div class="v ${remTo100 > 0 ? 'c-err' : 'c-ok'}">${fmtNum(remTo100)}</div></div>
+          <div class="stat-box"><div class="k">نسبة التغطية</div><div class="v c-teal">${fmtPct(rawPct)}</div></div>
         </div>
         <div class="prog-track"><div class="prog-fill" style="width:${pct}%;background:${st.color};"></div></div>
         <div class="entry-meta" style="margin-top:5px;justify-content:space-between;">
-          <span>الاحتياج المعتمد: ${fmtNum(m.approvedNeed)}</span>
+          ${completionLine}
           ${Number(m.reserveQty) > 0 ? `<span class="c-teal">احتياطي: ${fmtNum(m.reserveQty)}</span>` : ''}
         </div>
       </div>
     `;
   }
 
+  function renderQuickSearchResultsOnly() {
+    const host = document.getElementById('mob-quick-search-results');
+    if (!host) return;
+    const q = String(state.homeCovQuery || '').trim();
+    if (!q) {
+      host.innerHTML = '';
+      return;
+    }
+    if (state.catalogLoading && !state.catalogLoaded) {
+      host.innerHTML = '<div class="sub-item" style="text-align:center;color:var(--muted);">جاري تحميل الفهرس الكامل...</div>';
+      return;
+    }
+    const items = Array.isArray(state.homeCovItems) ? state.homeCovItems : [];
+    const total = Number(state.homeCovTotal) || items.length;
+    if (!items.length) {
+      host.innerHTML = `<div class="sub-item" style="text-align:center;color:var(--muted);">لا توجد مواد مطابقة لـ «${escapeHtml(q)}» ضمن ${state.year ? 'احتياج سنة ' + escapeHtml(state.year) : 'كل السنوات'}.</div>`;
+      return;
+    }
+    const shown = items.slice(0, 20);
+    host.innerHTML = `
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;font-size:11.5px;font-weight:800;color:var(--muted);">
+        <span>نتائج البحث (${fmtNum(total)} مادة • ${state.year ? 'احتياج سنة ' + escapeHtml(state.year) : 'كل السنوات'})</span>
+      </div>
+      ${shown.map(renderCoverageRowHtml).join('')}
+      ${total > shown.length ? `<div style="text-align:center;font-size:11px;color:var(--muted);margin-top:4px;">تظهر أول ${shown.length} نتيجة — راجع القائمة الكاملة بالأسفل أو خصّص البحث أكثر.</div>` : ''}
+    `;
+    bindDetailButtons(host);
+  }
+
   function renderHomeCoverageListOnly() {
     const listEl = document.getElementById('mob-home-coverage-list');
     const countEl = document.getElementById('mob-home-cov-count');
     if (countEl) countEl.textContent = state.catalogLoading ? `جاري تحميل الفهرس...` : `${fmtNum(state.homeCovTotal)} مادة`;
+    renderQuickSearchResultsOnly();
     if (!listEl) return;
 
     const hintBanner = state.catalogLoading
@@ -1924,9 +1992,9 @@
         <span class="badge ${st.cls}">${st.label}</span>
       </div>
       <div class="stat-grid">
-        <div class="stat-box"><div class="k">المعتمد</div><div class="v">${fmtNum(m.approvedNeed)}</div></div>
-        <div class="stat-box"><div class="k">المستلم</div><div class="v c-ok">${fmtNum(m.receivedQty)}</div></div>
-        <div class="stat-box"><div class="k">المتبقي</div><div class="v c-err">${fmtNum(m.remainingQty)}</div></div>
+        <div class="stat-box"><div class="k">الاحتياج المعتمد</div><div class="v">${fmtNum(m.approvedNeed)}</div></div>
+        <div class="stat-box"><div class="k">الاستلام المتراكم</div><div class="v c-ok">${fmtNum(m.receivedQty)}</div></div>
+        <div class="stat-box"><div class="k">المتبقي لـ 100%</div><div class="v ${Math.max(0, (Number(m.approvedNeed) || 0) - (Number(m.receivedQty) || 0)) > 0 ? 'c-err' : 'c-ok'}">${fmtNum(Math.max(0, (Number(m.approvedNeed) || 0) - (Number(m.receivedQty) || 0)))}</div></div>
         <div class="stat-box"><div class="k">التغطية</div><div class="v c-teal">${fmtPct(m.coveragePct)}</div></div>
       </div>
       <div class="prog-track"><div class="prog-fill" style="width:${pct}%;background:${st.color};"></div></div>
@@ -2173,14 +2241,55 @@
       };
     }
 
-    // Home Window 2 live search (ONLY updates list DOM to keep input focus!)
+    // Top Quick Material Search + Need-Year selector (Window 1)
+    const quickYrSel = document.getElementById('mob-quick-year-select');
+    if (quickYrSel) {
+      quickYrSel.onchange = () => {
+        state.year = quickYrSel.value;
+        state.recent30Limit = 10;
+        state.homeCovOffset = 0;
+        state.alertOffset = 0;
+        state.instMatOffset = 0;
+        render();
+        loadHomeCoverage(false, true);
+      };
+    }
+    const quickSearchInp = document.getElementById('mob-quick-search-input');
+    const quickClear = document.getElementById('mob-quick-search-clear');
     const homeSearchInp = document.getElementById('mob-home-search-input');
     const homeClear = document.getElementById('mob-home-search-clear');
+    if (quickSearchInp) {
+      quickSearchInp.addEventListener('input', () => {
+        state.homeCovQuery = quickSearchInp.value;
+        state.homeCovOffset = 0;
+        if (homeSearchInp) homeSearchInp.value = quickSearchInp.value;
+        if (quickClear) quickClear.classList.toggle('hidden', !quickSearchInp.value);
+        if (homeClear) homeClear.classList.toggle('hidden', !quickSearchInp.value);
+        clearTimeout(homeSearchTimer);
+        homeSearchTimer = setTimeout(() => loadHomeCoverage(false, true), 160);
+      });
+    }
+    if (quickClear) {
+      quickClear.onclick = () => {
+        state.homeCovQuery = '';
+        state.homeCovOffset = 0;
+        if (quickSearchInp) { quickSearchInp.value = ''; quickSearchInp.focus(); }
+        if (homeSearchInp) homeSearchInp.value = '';
+        quickClear.classList.add('hidden');
+        if (homeClear) homeClear.classList.add('hidden');
+        renderQuickSearchResultsOnly();
+        loadHomeCoverage(false, true);
+      };
+    }
+
+    // Home Window 2 live search (ONLY updates list DOM to keep input focus!)
     if (homeSearchInp) {
       homeSearchInp.addEventListener('input', () => {
         state.homeCovQuery = homeSearchInp.value;
         state.homeCovOffset = 0;
+        if (quickSearchInp) quickSearchInp.value = homeSearchInp.value;
         if (homeClear) homeClear.classList.toggle('hidden', !homeSearchInp.value);
+        if (quickClear) quickClear.classList.toggle('hidden', !homeSearchInp.value);
         clearTimeout(homeSearchTimer);
         homeSearchTimer = setTimeout(() => loadHomeCoverage(false, true), 180);
       });
@@ -2193,7 +2302,10 @@
           homeSearchInp.value = '';
           homeSearchInp.focus();
         }
+        if (quickSearchInp) quickSearchInp.value = '';
         homeClear.classList.add('hidden');
+        if (quickClear) quickClear.classList.add('hidden');
+        renderQuickSearchResultsOnly();
         loadHomeCoverage(false, true);
       };
     }
