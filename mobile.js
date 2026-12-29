@@ -1,4 +1,4 @@
-/* Nineveh Health — Standalone Read-Only Mobile Monitoring PWA (v2.19.0) */
+/* Nineveh Health — Standalone Observer Monitoring PWA (v2.25.0) */
 (function () {
   'use strict';
 
@@ -8,11 +8,20 @@
   const SUMMARY_CACHE_KEY = 'nh_mobile_cached_summary_v1';
   const CLOUD2_CACHE_KEY = 'nh_mobile_cached_cloud2_v1';
   const INSTALL_DISMISS_KEY = 'nh_mobile_install_dismissed_v1';
+  const OBS_SESSION_KEY = 'nh_obs_session_v1';
+  const OBS_PENDING_REG_KEY = 'nh_obs_pending_reg_v1';
   const IDB_NAME = 'nh_mobile_idb_v1';
   const IDB_STORE = 'kv';
   let runtimeConfig = null;
   let deferredInstallPrompt = null;
   let catalogNotice = '';
+  let observerSession = null;
+  let observerProfile = null;
+  let obsAuthTab = 'login'; // 'login' | 'register'
+  let obsRegStep = 1; // 1 = join code, 2 = account details
+  let obsVerifiedCode = '';
+  let obsAuthLoading = false;
+  let obsAuthError = '';
 
   function safeGetLS(key) {
     try { return localStorage.getItem(key); } catch (e) { return null; }
@@ -395,20 +404,256 @@
     return clean;
   }
 
+  function idbDel(key) {
+    return openMobileIdb().then((db) => {
+      if (!db) return false;
+      return new Promise((resolve) => {
+        try {
+          const tx = db.transaction(IDB_STORE, 'readwrite');
+          tx.objectStore(IDB_STORE).delete(key);
+          tx.oncomplete = () => { try { db.close(); } catch (e) {} resolve(true); };
+          tx.onerror = () => { try { db.close(); } catch (e) {} resolve(false); };
+        } catch (e) {
+          try { db.close(); } catch (err) {}
+          resolve(false);
+        }
+      });
+    });
+  }
+
   function normalizeRuntimeConfig(data) {
     if (!data || typeof data !== 'object') return null;
     const url = String(data.url || '').trim().replace(/\/+$/, '');
     const anonKey = String(data.anonKey || '').trim();
-    if (!/^https:\/\//i.test(url) || anonKey.length <= 20) return null;
-    const mode = ['auto', 'server', 'supabase'].includes(data.mode) ? data.mode : 'supabase';
     const c2Url = String(data.cloud2Url || '').trim().replace(/\/+$/, '');
     const c2Anon = String(data.cloud2AnonKey || '').trim();
-    const out = { mode, url, anonKey, standalone: Boolean(data.standalone) };
-    if (/^https:\/\//i.test(c2Url) && c2Anon.length > 20) {
+    const hasC1 = /^https:\/\//i.test(url) && anonKey.length > 20;
+    const hasC2 = /^https:\/\//i.test(c2Url) && c2Anon.length > 20;
+    if (!hasC1 && !hasC2) return null;
+    const mode = ['auto', 'server', 'supabase'].includes(data.mode) ? data.mode : 'supabase';
+    const out = {
+      mode,
+      url: hasC1 ? url : '',
+      anonKey: hasC1 ? anonKey : '',
+      standalone: Boolean(data.standalone),
+      authRequired: Boolean(data.authRequired && hasC2)
+    };
+    if (hasC2) {
       out.cloud2Url = c2Url;
       out.cloud2AnonKey = c2Anon;
     }
     return out;
+  }
+
+  function requiresObserverAuth() {
+    return Boolean(runtimeConfig && runtimeConfig.authRequired && runtimeConfig.cloud2Url && runtimeConfig.cloud2AnonKey);
+  }
+
+  function isObserverApproved() {
+    return !requiresObserverAuth() || Boolean(observerSession && observerProfile && observerProfile.status === 'approved');
+  }
+
+  function getScopedKey(base) {
+    if (requiresObserverAuth() && observerSession && observerSession.user && observerSession.user.id) {
+      return `${base}_${observerSession.user.id}`;
+    }
+    return base;
+  }
+
+  function obsProfileCacheKey(uid) {
+    return uid ? (`nh_obs_profile_cache_v1_${uid}`) : '';
+  }
+
+  function normalizeObsEmail(raw) {
+    const s = String(raw || '').trim().toLowerCase();
+    if (!s) return '';
+    if (s.includes('@')) return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(s) ? s : '';
+    const clean = s.replace(/[^a-z0-9._-]/g, '');
+    return clean.length >= 2 ? `${clean}@observers.nineveh.local` : '';
+  }
+
+  function translateObsAuthError(msg) {
+    const s = String(msg || '');
+    if (/invalid login credentials/i.test(s)) return 'اسم المستخدم أو كلمة المرور غير صحيحة.';
+    if (/user already registered|already exists/i.test(s)) return 'هذا الحساب مسجل مسبقاً — انتقل إلى تبويب «تسجيل الدخول».';
+    if (/password should be at least/i.test(s)) return 'كلمة المرور قصيرة جداً (يجب أن لا تقل عن 6 أحرف).';
+    if (/unable to validate email|invalid email/i.test(s)) return 'صيغة اسم المستخدم أو البريد غير صالحة (استخدم حروفاً إنجليزية وأرقاماً فقط).';
+    if (/failed to fetch|networkerror/i.test(s)) return 'تعذر الاتصال بالخادم — تحقق من اتصال الإنترنت.';
+    if (/PGRST202|Could not find the function|nh_verify_observer_code|nh_get_observer_view|nh_observer_profiles/i.test(s)) {
+      return 'نظام حسابات المراقبين قيد التفعيل من قسم الصيدلة — يرجى المحاولة بعد تحديث قاعدة البيانات.';
+    }
+    if (/rate limit|too many requests/i.test(s)) return 'طلبات كثيرة خلال وقت قصير — انتظر قليلاً ثم أعد المحاولة.';
+    if (/suspended|تجميد/i.test(s)) return 'تم تجميد هذا الحساب من قبل مدير قسم الصيدلة.';
+    return s;
+  }
+
+  function loadStoredObserverSession() {
+    try {
+      const p = JSON.parse(safeGetLS(OBS_SESSION_KEY) || 'null');
+      return (p && p.access_token && p.user && p.user.id) ? p : null;
+    } catch (e) { return null; }
+  }
+
+  function saveObserverSession(s) {
+    observerSession = s;
+    if (s) safeSetLS(OBS_SESSION_KEY, JSON.stringify(s));
+    else safeRemoveLS(OBS_SESSION_KEY);
+  }
+
+  async function cloud2AuthFetch(path, opts = {}) {
+    if (!runtimeConfig || !runtimeConfig.cloud2Url || !runtimeConfig.cloud2AnonKey) {
+      throw new Error('إعدادات الاتصال غير مكتملة.');
+    }
+    const usedUserSession = Boolean(opts.authToken === undefined && observerSession && observerSession.access_token);
+    const token = (opts.authToken !== undefined ? opts.authToken : (observerSession && observerSession.access_token)) || runtimeConfig.cloud2AnonKey;
+    const headers = Object.assign({
+      apikey: runtimeConfig.cloud2AnonKey,
+      Authorization: `Bearer ${token}`,
+      Accept: 'application/json',
+      'Accept-Profile': 'public',
+      'Content-Profile': 'public'
+    }, opts.headers || {});
+    if (opts.body !== undefined) headers['Content-Type'] = 'application/json';
+    const resp = await fetch(`${runtimeConfig.cloud2Url}${path}`, {
+      method: opts.method || 'GET',
+      headers,
+      body: opts.body !== undefined ? JSON.stringify(opts.body) : undefined,
+      cache: 'no-store'
+    });
+    if (resp.status === 401 && usedUserSession && !opts._retried) {
+      const ok = await refreshObserverSession();
+      if (ok) return cloud2AuthFetch(path, Object.assign({}, opts, { _retried: true }));
+    }
+    const txt = await resp.text();
+    let json = null;
+    if (txt) { try { json = JSON.parse(txt); } catch (e) { json = txt; } }
+    if (!resp.ok) {
+      const msg = (json && (json.error_description || json.msg || json.message)) || (`HTTP ${resp.status}`);
+      const err = new Error(msg);
+      err.status = resp.status;
+      throw err;
+    }
+    return json;
+  }
+
+  async function refreshObserverSession() {
+    if (!observerSession || !observerSession.refresh_token) return false;
+    try {
+      const res = await cloud2AuthFetch('/auth/v1/token?grant_type=refresh_token', {
+        method: 'POST',
+        authToken: runtimeConfig.cloud2AnonKey,
+        body: { refresh_token: observerSession.refresh_token }
+      });
+      if (res && res.access_token) {
+        saveObserverSession(res);
+        return true;
+      }
+    } catch (e) {}
+    return false;
+  }
+
+  function clearObserverUserCaches(uid) {
+    if (uid) {
+      safeRemoveLS(`${SUMMARY_CACHE_KEY}_${uid}`);
+      safeRemoveLS(`${CLOUD2_CACHE_KEY}_${uid}`);
+      safeRemoveLS(obsProfileCacheKey(uid));
+      idbDel(`mobile_catalog_${uid}`).catch(() => {});
+    }
+    state.summary = null;
+    state.catalog = null;
+    state.catalogLoaded = false;
+    state.cloud2Data = null;
+    state.cloud2PublishedAt = '';
+    state.cloud2Error = '';
+  }
+
+  function observerSignOut() {
+    const uid = observerSession && observerSession.user && observerSession.user.id;
+    clearObserverUserCaches(uid);
+    saveObserverSession(null);
+    observerProfile = null;
+    obsAuthTab = 'login';
+    obsRegStep = 1;
+    obsVerifiedCode = '';
+    obsAuthError = '';
+    render();
+  }
+
+  async function completePendingObserverRegistration() {
+    const raw = safeGetLS(OBS_PENDING_REG_KEY);
+    if (!raw || !observerSession) return;
+    try {
+      const p = JSON.parse(raw);
+      if (p && p.join_code && p.full_name) {
+        await cloud2AuthFetch('/rest/v1/rpc/nh_register_observer_profile', {
+          method: 'POST',
+          body: {
+            p_join_code: p.join_code,
+            p_full_name: p.full_name,
+            p_department: p.department || '',
+            p_job_title: p.job_title || '',
+            p_phone: p.phone || '',
+            p_email: p.email || ''
+          }
+        });
+      }
+      safeRemoveLS(OBS_PENDING_REG_KEY);
+    } catch (e) {}
+  }
+
+  async function loadObserverProfileAndBoot() {
+    if (!observerSession) { render(); return; }
+    obsAuthLoading = true;
+    obsAuthError = '';
+    render();
+    const uid = observerSession.user.id;
+    try {
+      let profs;
+      try {
+        profs = await cloud2AuthFetch(`/rest/v1/nh_observer_profiles?user_id=eq.${encodeURIComponent(uid)}&select=*`);
+      } catch (e) {
+        if (e.status === 401) {
+          saveObserverSession(null);
+          observerProfile = null;
+          obsAuthLoading = false;
+          render();
+          return;
+        }
+        throw e;
+      }
+      observerProfile = (Array.isArray(profs) && profs[0]) ? profs[0] : null;
+      if (!observerProfile) {
+        await completePendingObserverRegistration();
+        const profs2 = await cloud2AuthFetch(`/rest/v1/nh_observer_profiles?user_id=eq.${encodeURIComponent(uid)}&select=*`);
+        observerProfile = (Array.isArray(profs2) && profs2[0]) ? profs2[0] : null;
+      }
+      if (observerProfile) {
+        safeSetLS(obsProfileCacheKey(uid), JSON.stringify(observerProfile));
+        if (observerProfile.status === 'suspended' || observerProfile.status === 'rejected') {
+          clearObserverUserCaches(uid);
+        }
+      }
+    } catch (netErr) {
+      let restored = false;
+      try {
+        const cached = JSON.parse(safeGetLS(obsProfileCacheKey(uid)) || 'null');
+        if (cached && cached.status === 'approved') {
+          observerProfile = cached;
+          restored = true;
+        }
+      } catch (e) {}
+      if (!restored) obsAuthError = translateObsAuthError(netErr.message);
+    } finally {
+      obsAuthLoading = false;
+    }
+    if (isObserverApproved()) {
+      state.portal = 'hub';
+      render();
+      loadSummary();
+      loadCloud2Analytics();
+    } else {
+      render();
+    }
   }
 
   function hasCloud2Config() {
@@ -416,10 +661,11 @@
   }
 
   async function loadCloud2Analytics() {
-    if (!hasCloud2Config() || state.cloud2Loading) return;
+    if (!hasCloud2Config() || state.cloud2Loading || !isObserverApproved()) return;
+    const c2CacheKey = getScopedKey(CLOUD2_CACHE_KEY);
     if (!state.cloud2Data) {
       try {
-        const cached = JSON.parse(safeGetLS(CLOUD2_CACHE_KEY) || 'null');
+        const cached = JSON.parse(safeGetLS(c2CacheKey) || 'null');
         if (cached && cached.payload && cached.payload.meta) {
           state.cloud2Data = cached.payload;
           state.cloud2PublishedAt = cached.publishedAt || '';
@@ -432,26 +678,34 @@
     state.cloud2Offline = false;
     if (state.portal === 'cloud2' || state.portal === 'hub') render();
     try {
-      const resp = await fetch(`${runtimeConfig.cloud2Url}/rest/v1/rpc/nh_get_public_analytics_view`, {
-        method: 'POST',
-        headers: {
-          apikey: runtimeConfig.cloud2AnonKey,
-          Authorization: 'Bearer ' + runtimeConfig.cloud2AnonKey,
-          Accept: 'application/json',
-          'Content-Type': 'application/json',
-          'Accept-Profile': 'public',
-          'Content-Profile': 'public'
-        },
-        body: JSON.stringify({ p_view_id: 'consumption_summary' }),
-        cache: 'no-store'
-      });
-      if (resp.status === 404) {
-        state.cloud2Data = null;
-        state.cloud2Error = 'بانتظار تفعيل وتحديث تقارير الصرف الفعلي من قسم الصيدلة.';
-        return;
+      let rows;
+      if (requiresObserverAuth()) {
+        rows = await cloud2AuthFetch('/rest/v1/rpc/nh_get_observer_view', {
+          method: 'POST',
+          body: { p_view_id: 'consumption_summary' }
+        });
+      } else {
+        const resp = await fetch(`${runtimeConfig.cloud2Url}/rest/v1/rpc/nh_get_public_analytics_view`, {
+          method: 'POST',
+          headers: {
+            apikey: runtimeConfig.cloud2AnonKey,
+            Authorization: 'Bearer ' + runtimeConfig.cloud2AnonKey,
+            Accept: 'application/json',
+            'Content-Type': 'application/json',
+            'Accept-Profile': 'public',
+            'Content-Profile': 'public'
+          },
+          body: JSON.stringify({ p_view_id: 'consumption_summary' }),
+          cache: 'no-store'
+        });
+        if (resp.status === 404) {
+          state.cloud2Data = null;
+          state.cloud2Error = 'بانتظار تفعيل وتحديث تقارير الصرف الفعلي من قسم الصيدلة.';
+          return;
+        }
+        if (!resp.ok) throw new Error('HTTP ' + resp.status);
+        rows = await resp.json();
       }
-      if (!resp.ok) throw new Error('HTTP ' + resp.status);
-      const rows = await resp.json();
       const row = Array.isArray(rows) ? rows[0] : rows;
       if (!row || !row.payload || !row.payload.meta) {
         state.cloud2Data = null;
@@ -464,14 +718,14 @@
       }
       state.cloud2Data = decodedC2;
       state.cloud2PublishedAt = row.published_at || (decodedC2 && decodedC2.meta && decodedC2.meta.publishedAt) || '';
-      safeSetLS(CLOUD2_CACHE_KEY, JSON.stringify({
+      safeSetLS(c2CacheKey, JSON.stringify({
         savedAt: Date.now(),
         publishedAt: state.cloud2PublishedAt,
         payload: decodedC2
       }));
     } catch (err) {
       try {
-        const cached = JSON.parse(safeGetLS(CLOUD2_CACHE_KEY) || 'null');
+        const cached = JSON.parse(safeGetLS(c2CacheKey) || 'null');
         if (cached && cached.payload && cached.payload.meta) {
           state.cloud2Data = cached.payload;
           state.cloud2PublishedAt = cached.publishedAt || '';
@@ -479,7 +733,9 @@
           state.cloud2CachedAt = Number(cached.savedAt) || 0;
           state.cloud2Error = '';
         } else {
-          state.cloud2Error = 'تعذر تحديث بيانات الصرف الفعلي حالياً — يرجى التحقق من اتصال الإنترنت.';
+          state.cloud2Error = requiresObserverAuth()
+            ? translateObsAuthError(err && err.message)
+            : 'تعذر تحديث بيانات الصرف الفعلي حالياً — يرجى التحقق من اتصال الإنترنت.';
         }
       } catch (e) {
         state.cloud2Error = 'تعذر تحديث بيانات الصرف الفعلي حالياً.';
@@ -548,9 +804,9 @@
     return { mode: 'auto', url: '', anonKey: '', fromPreset: false };
   }
 
-  // Bug 8 Fix: Local summary offline cache
+  // Bug 8 Fix: Local summary offline cache (user-scoped when observer auth is enabled)
   function saveCachedSummary(payload, source) {
-    safeSetLS(SUMMARY_CACHE_KEY, JSON.stringify({
+    safeSetLS(getScopedKey(SUMMARY_CACHE_KEY), JSON.stringify({
       savedAt: Date.now(),
       source: String(source || ''),
       payload
@@ -559,7 +815,7 @@
 
   function readCachedSummary() {
     try {
-      const raw = safeGetLS(SUMMARY_CACHE_KEY);
+      const raw = safeGetLS(getScopedKey(SUMMARY_CACHE_KEY));
       if (!raw) return null;
       const parsed = JSON.parse(raw);
       if (parsed && parsed.payload && parsed.payload.kpisByYear) return parsed;
@@ -614,6 +870,15 @@
 
   // Bug 2 Fix: Always include Accept-Profile: public for PostgREST schema resolution
   async function supabaseReadView(cfg, viewId) {
+    if (requiresObserverAuth()) {
+      const rpcJson = await cloud2AuthFetch('/rest/v1/rpc/nh_get_observer_view', {
+        method: 'POST',
+        body: { p_view_id: viewId }
+      });
+      const row = Array.isArray(rpcJson) ? rpcJson[0] : rpcJson;
+      if (row && row.payload) return row;
+      throw new Error('لم تُنشر بيانات هذا التقرير بعد — اضغط «مزامنة ونشر شامل» من حاسوب المدير.');
+    }
     if (!cfg || !cfg.url || !cfg.anonKey) throw new Error('إعدادات Supabase غير مكتملة');
     const headers = {
       apikey: cfg.anonKey,
@@ -744,7 +1009,7 @@
 
   async function loadCachedCatalogFromIdb() {
     try {
-      const saved = await idbGet('mobile_catalog');
+      const saved = await idbGet(getScopedKey('mobile_catalog'));
       if (saved && saved.payload) {
         const items = await decodeCatalogPayload(saved.payload);
         if (items && items.length) {
@@ -774,7 +1039,7 @@
     if (state.catalogLoaded || state.catalogLoading) return;
     if (state.source === 'server') return; // local server uses paginated endpoints directly
     const cfg = getEffectiveConfig();
-    if (state.source !== 'supabase' || !cfg.url || !cfg.anonKey) {
+    if (state.source !== 'supabase' || (!requiresObserverAuth() && (!cfg.url || !cfg.anonKey))) {
       const fromIdb = await loadCachedCatalogFromIdb();
       if (!fromIdb && state.summary && Array.isArray(state.summary.activeMaterials)) {
         state.catalog = state.summary.activeMaterials.slice();
@@ -785,10 +1050,11 @@
     state.catalogLoading = true;
     catalogNotice = '';
     const curSyncedAt = Number((state.summary && state.summary.meta && state.summary.meta.lastSyncedAt) || 0);
+    const idbKey = getScopedKey('mobile_catalog');
     try {
       // Smart IndexedDB skip: avoid re-downloading 363 KB catalog when lastSyncedAt is unchanged!
       if (curSyncedAt > 0) {
-        const cachedRec = await idbGet('mobile_catalog');
+        const cachedRec = await idbGet(idbKey);
         if (cachedRec && cachedRec.payload && Number(cachedRec.syncedAt) === curSyncedAt) {
           const cachedItems = await decodeCatalogPayload(cachedRec.payload);
           if (cachedItems && cachedItems.length) {
@@ -813,7 +1079,7 @@
       if (items && items.length) {
         state.catalog = items;
         state.catalogLoaded = true;
-        idbPut('mobile_catalog', { savedAt: Date.now(), syncedAt: curSyncedAt, payload: pl }).catch(() => {});
+        idbPut(idbKey, { savedAt: Date.now(), syncedAt: curSyncedAt, payload: pl }).catch(() => {});
       } else {
         const fromIdb = await loadCachedCatalogFromIdb();
         if (!fromIdb && state.summary && Array.isArray(state.summary.activeMaterials)) {
@@ -843,6 +1109,7 @@
 
   async function loadSummary() {
     if (state.loading) return;
+    if (requiresObserverAuth() && !isObserverApproved()) return;
     const cfg = getEffectiveConfig();
     // Stale-while-revalidate: paint cached summary instantly (<50ms) while refreshing silently
     if (!state.summary) {
@@ -879,8 +1146,11 @@
 
     const trySupabase = async () => {
       const row = await supabaseReadView(cfg, 'mobile_summary');
-      const payload = row.payload;
-      if (!payload || !payload.kpisByYear) throw new Error('بيانات الملخص غير متوفرة في Supabase');
+      let payload = row.payload;
+      if (payload && payload._encoding === 'gzip_base64_v1' && payload.data) {
+        payload = await decompressGzipBase64(payload.data);
+      }
+      if (!payload || !payload.kpisByYear) throw new Error('بيانات الملخص غير متوفرة حالياً');
       if (row.last_synced_at && payload.meta && !payload.meta.lastSyncedAt) {
         payload.meta.lastSyncedAt = Number(row.last_synced_at) || 0;
       }
@@ -2417,6 +2687,7 @@
         <img src="./assets/icon-192.png?v=20261226" alt="شعار صحة نينوى" style="width:68px;height:68px;border-radius:18px;border:2px solid rgba(245,200,76,0.65);box-shadow:0 6px 18px rgba(15,41,66,0.25);margin:0 auto 10px;display:block;object-fit:cover;">
         <div style="font-size:16px;font-weight:900;">بوابة المتابعة والرقابة الموحّدة</div>
         <div style="font-size:12px;color:var(--muted);margin-top:3px;">اختر القسم المطلوب لمتابعة المواقف والإحصائيات (قراءة فقط)</div>
+        ${observerProfile ? `<div style="margin-top:8px;"><span class="badge b-ok">المراقب المعتمد: ${escapeHtml(observerProfile.full_name)}${observerProfile.department ? ' — ' + escapeHtml(observerProfile.department) : ''}</span></div>` : ''}
       </div>
 
       <div class="portal-grid">
@@ -2759,12 +3030,283 @@
     `;
   }
 
+  function renderObserverAuthView() {
+    if (obsAuthLoading) {
+      return '<div class="card empty-state">جاري التحقق من حالة حساب المراقب...</div>';
+    }
+    const errHtml = obsAuthError ? `<div class="auth-notice err">${escapeHtml(obsAuthError)}</div>` : '';
+    if (!observerSession) {
+      const tabs = `
+        <div class="auth-tabs">
+          <button type="button" class="auth-tab${obsAuthTab === 'login' ? ' active' : ''}" id="obs-tab-login">تسجيل الدخول</button>
+          <button type="button" class="auth-tab${obsAuthTab === 'register' ? ' active' : ''}" id="obs-tab-register">حساب مراقب جديد</button>
+        </div>
+      `;
+      if (obsAuthTab === 'login') {
+        return `
+          <div class="card" style="max-width:480px;margin:10px auto;">
+            <div style="text-align:center;margin-bottom:12px;">
+              <img src="./assets/icon-192.png?v=20261227e" alt="شعار صحة نينوى" style="width:60px;height:60px;border-radius:16px;border:2px solid rgba(245,200,76,0.65);margin-bottom:8px;">
+              <div style="font-size:15.5px;font-weight:900;">تسجيل دخول المراقبين والمدققين</div>
+              <div style="font-size:11.5px;color:var(--muted);">المعلومات محمية ومقصورة على الحسابات المعتمدة من قسم الصيدلة</div>
+            </div>
+            ${errHtml}
+            ${tabs}
+            <form id="obs-form-login">
+              <div class="auth-field">
+                <label>اسم المستخدم أو البريد الإلكتروني</label>
+                <input type="text" class="auth-input ltr" id="obs-login-user" required autocomplete="username" placeholder="مثال: ahmed_audit">
+              </div>
+              <div class="auth-field">
+                <label>كلمة المرور</label>
+                <input type="password" class="auth-input ltr" id="obs-login-pass" required autocomplete="current-password">
+              </div>
+              <button type="submit" class="btn btn-primary btn-block auth-btn">دخول إلى البوابة</button>
+            </form>
+          </div>
+        `;
+      }
+      if (obsRegStep === 1) {
+        return `
+          <div class="card" style="max-width:480px;margin:10px auto;">
+            ${errHtml}
+            ${tabs}
+            <div class="auth-notice warn">الخطوة 1 من 2: أدخل رمز انضمام المراقبين الذي يزودك به مدير قسم الصيدلة.</div>
+            <form id="obs-form-step1">
+              <div class="auth-field">
+                <label>رمز انضمام المراقبين</label>
+                <input type="password" class="auth-input ltr" id="obs-reg-code" required autocomplete="off" placeholder="OBS-XXXX">
+              </div>
+              <button type="submit" class="btn btn-primary btn-block auth-btn">التحقق من الرمز والمتابعة</button>
+            </form>
+          </div>
+        `;
+      }
+      return `
+        <div class="card" style="max-width:480px;margin:10px auto;">
+          ${errHtml}
+          ${tabs}
+          <div class="auth-notice ok">الخطوة 2 من 2: تم التحقق من رمز المراقبين ✓ — أنشئ حسابك الشخصي ليتم اعتماده من المدير.</div>
+          <form id="obs-form-step2">
+            <div class="auth-field"><label>الاسم الثلاثي الكامل</label><input type="text" class="auth-input" id="obs-reg-name" required></div>
+            <div class="auth-field"><label>القسم / الشعبة / الجهة الرقابية</label><input type="text" class="auth-input" id="obs-reg-dept" placeholder="مثال: قسم التفتيش / مكتب المدير العام"></div>
+            <div class="auth-field"><label>الصفة الوظيفية</label><input type="text" class="auth-input" id="obs-reg-job"></div>
+            <div class="auth-field"><label>رقم الهاتف (اختياري)</label><input type="tel" class="auth-input ltr" id="obs-reg-phone"></div>
+            <div class="auth-field"><label>اسم المستخدم (إنجليزي بدون مسافات)</label><input type="text" class="auth-input ltr" id="obs-reg-user" required placeholder="مثال: ali_insp"></div>
+            <div class="auth-field"><label>كلمة المرور (6 أحرف على الأقل)</label><input type="password" class="auth-input ltr" id="obs-reg-pass" minlength="6" required></div>
+            <button type="submit" class="btn btn-primary btn-block auth-btn">إنشاء الحساب وإرساله للموافقة</button>
+            <button type="button" class="btn btn-secondary btn-block" id="obs-reg-back">رجوع لتغيير الرمز</button>
+          </form>
+        </div>
+      `;
+    }
+
+    if (!observerProfile) {
+      return `
+        <div class="card" style="max-width:480px;margin:10px auto;">
+          ${errHtml}
+          <div class="auth-notice warn">حسابك مسجل الدخول لكن لم يُربط بعد بملف مراقب — أدخل رمز الانضمام وبياناتك لإرساله للموافقة.</div>
+          <form id="obs-form-link">
+            <div class="auth-field"><label>رمز انضمام المراقبين</label><input type="password" class="auth-input ltr" id="obs-lk-code" required autocomplete="off"></div>
+            <div class="auth-field"><label>الاسم الثلاثي الكامل</label><input type="text" class="auth-input" id="obs-lk-name" required></div>
+            <div class="auth-field"><label>القسم / الجهة الرقابية</label><input type="text" class="auth-input" id="obs-lk-dept"></div>
+            <div class="auth-field"><label>الصفة الوظيفية</label><input type="text" class="auth-input" id="obs-lk-job"></div>
+            <div class="auth-field"><label>رقم الهاتف (اختياري)</label><input type="tel" class="auth-input ltr" id="obs-lk-phone"></div>
+            <button type="submit" class="btn btn-primary btn-block auth-btn">إرسال طلب الاعتماد</button>
+          </form>
+          <button type="button" class="btn btn-danger btn-block" id="obs-pending-logout">تسجيل الخروج</button>
+        </div>
+      `;
+    }
+
+    const stTxt = observerProfile.status === 'pending'
+      ? 'طلبك بانتظار موافقة مدير قسم الصيدلة'
+      : (observerProfile.status === 'suspended' ? 'تم تجميد هذا الحساب مؤقتاً من الإدارة' : 'تم رفض طلب الانضمام');
+    const stCls = observerProfile.status === 'pending' ? 'warn' : 'err';
+    return `
+      <div class="card" style="max-width:480px;margin:10px auto;">
+        ${errHtml}
+        <div class="auth-notice ${stCls}">${stTxt}</div>
+        <div style="font-size:13px;color:var(--muted);margin-bottom:10px;">
+          الاسم: <b>${escapeHtml(observerProfile.full_name)}</b><br>
+          ${observerProfile.department ? `الجهة: <b>${escapeHtml(observerProfile.department)}</b>` : ''}
+        </div>
+        <button type="button" class="btn btn-primary btn-block auth-btn" id="obs-check-approval">تحديث حالة الاعتماد</button>
+        <button type="button" class="btn btn-danger btn-block" id="obs-pending-logout">تسجيل الخروج</button>
+      </div>
+    `;
+  }
+
+  function bindObserverAuthEvents() {
+    const tLog = document.getElementById('obs-tab-login');
+    const tReg = document.getElementById('obs-tab-register');
+    if (tLog) tLog.onclick = () => { obsAuthTab = 'login'; obsAuthError = ''; render(); };
+    if (tReg) tReg.onclick = () => { obsAuthTab = 'register'; obsAuthError = ''; render(); };
+
+    const fLog = document.getElementById('obs-form-login');
+    if (fLog) {
+      fLog.onsubmit = async (e) => {
+        e.preventDefault();
+        const email = normalizeObsEmail(document.getElementById('obs-login-user').value);
+        const password = document.getElementById('obs-login-pass').value;
+        if (!email) { obsAuthError = 'يرجى إدخال اسم مستخدم صالح.'; render(); return; }
+        const btn = fLog.querySelector('button[type="submit"]');
+        if (btn) { btn.disabled = true; btn.textContent = 'جاري الدخول...'; }
+        try {
+          const res = await cloud2AuthFetch('/auth/v1/token?grant_type=password', {
+            method: 'POST',
+            authToken: runtimeConfig.cloud2AnonKey,
+            body: { email, password }
+          });
+          saveObserverSession(res);
+          obsAuthError = '';
+          await loadObserverProfileAndBoot();
+        } catch (err) {
+          obsAuthError = translateObsAuthError(err.message);
+          render();
+        }
+      };
+    }
+
+    const fS1 = document.getElementById('obs-form-step1');
+    if (fS1) {
+      fS1.onsubmit = async (e) => {
+        e.preventDefault();
+        const code = document.getElementById('obs-reg-code').value.trim();
+        const btn = fS1.querySelector('button[type="submit"]');
+        if (btn) { btn.disabled = true; btn.textContent = 'جاري التحقق...'; }
+        try {
+          const ok = await cloud2AuthFetch('/rest/v1/rpc/nh_verify_observer_code', {
+            method: 'POST',
+            authToken: runtimeConfig.cloud2AnonKey,
+            body: { p_join_code: code }
+          });
+          if (!ok) {
+            obsAuthError = 'رمز انضمام المراقبين غير صحيح أو غير مفعّل بعد.';
+            render();
+            return;
+          }
+          obsVerifiedCode = code;
+          obsRegStep = 2;
+          obsAuthError = '';
+          render();
+        } catch (err) {
+          obsAuthError = translateObsAuthError(err.message);
+          render();
+        }
+      };
+    }
+
+    const bBack = document.getElementById('obs-reg-back');
+    if (bBack) bBack.onclick = () => { obsRegStep = 1; obsVerifiedCode = ''; obsAuthError = ''; render(); };
+
+    const fS2 = document.getElementById('obs-form-step2');
+    if (fS2) {
+      fS2.onsubmit = async (e) => {
+        e.preventDefault();
+        const fullName = document.getElementById('obs-reg-name').value.trim();
+        const dept = document.getElementById('obs-reg-dept').value.trim();
+        const job = document.getElementById('obs-reg-job').value.trim();
+        const phone = document.getElementById('obs-reg-phone').value.trim();
+        const email = normalizeObsEmail(document.getElementById('obs-reg-user').value);
+        const password = document.getElementById('obs-reg-pass').value;
+        if (!email) { obsAuthError = 'يرجى إدخال اسم مستخدم إنجليزي صالح بدون مسافات.'; render(); return; }
+        const btn = fS2.querySelector('button[type="submit"]');
+        if (btn) { btn.disabled = true; btn.textContent = 'جاري إنشاء الحساب...'; }
+        try {
+          const regMeta = { join_code: obsVerifiedCode, full_name: fullName, department: dept, job_title: job, phone, email };
+          safeSetLS(OBS_PENDING_REG_KEY, JSON.stringify(regMeta));
+          const su = await cloud2AuthFetch('/auth/v1/signup', {
+            method: 'POST',
+            authToken: runtimeConfig.cloud2AnonKey,
+            body: { email, password }
+          });
+          let activeSess = (su && su.access_token) ? su : null;
+          if (!activeSess) {
+            try {
+              activeSess = await cloud2AuthFetch('/auth/v1/token?grant_type=password', {
+                method: 'POST',
+                authToken: runtimeConfig.cloud2AnonKey,
+                body: { email, password }
+              });
+            } catch (e2) {}
+          }
+          if (activeSess && activeSess.access_token) {
+            saveObserverSession(activeSess);
+            await completePendingObserverRegistration();
+            obsVerifiedCode = '';
+            obsRegStep = 1;
+            showToast('تم إرسال طلبك بنجاح بانتظار موافقة المدير ✓');
+            await loadObserverProfileAndBoot();
+          } else {
+            obsAuthTab = 'login';
+            obsRegStep = 1;
+            obsAuthError = 'تم إنشاء الحساب — سجّل الدخول الآن لإكمال ربط الطلب.';
+            render();
+          }
+        } catch (err) {
+          obsAuthError = translateObsAuthError(err.message);
+          render();
+        }
+      };
+    }
+
+    const fLk = document.getElementById('obs-form-link');
+    if (fLk) {
+      fLk.onsubmit = async (e) => {
+        e.preventDefault();
+        const btn = fLk.querySelector('button[type="submit"]');
+        if (btn) { btn.disabled = true; btn.textContent = 'جاري الإرسال...'; }
+        try {
+          await cloud2AuthFetch('/rest/v1/rpc/nh_register_observer_profile', {
+            method: 'POST',
+            body: {
+              p_join_code: document.getElementById('obs-lk-code').value.trim(),
+              p_full_name: document.getElementById('obs-lk-name').value.trim(),
+              p_department: document.getElementById('obs-lk-dept').value.trim(),
+              p_job_title: document.getElementById('obs-lk-job').value.trim(),
+              p_phone: document.getElementById('obs-lk-phone').value.trim(),
+              p_email: (observerSession && observerSession.user && observerSession.user.email) || ''
+            }
+          });
+          showToast('تم إرسال طلب الاعتماد بنجاح ✓');
+          await loadObserverProfileAndBoot();
+        } catch (err) {
+          obsAuthError = translateObsAuthError(err.message);
+          render();
+        }
+      };
+    }
+
+    const bChk = document.getElementById('obs-check-approval');
+    if (bChk) bChk.onclick = () => loadObserverProfileAndBoot();
+    const bOut = document.getElementById('obs-pending-logout');
+    if (bOut) bOut.onclick = observerSignOut;
+  }
+
   function render() {
     const main = document.getElementById('mob-main');
     if (!main) return;
 
     const bottomNav = document.querySelector('.bottom-nav');
     const portalBtn = document.getElementById('mob-portal-btn');
+    const logoutBtn = document.getElementById('mob-logout-btn');
+    const settingsBtn = document.getElementById('mob-settings-btn');
+    if (settingsBtn) {
+      settingsBtn.classList.toggle('hidden', requiresObserverAuth());
+    }
+    if (logoutBtn) {
+      logoutBtn.classList.toggle('hidden', !(requiresObserverAuth() && observerSession));
+    }
+
+    if (requiresObserverAuth() && !isObserverApproved()) {
+      if (bottomNav) bottomNav.classList.add('hidden');
+      if (portalBtn) portalBtn.classList.add('hidden');
+      main.innerHTML = renderObserverAuthView();
+      bindObserverAuthEvents();
+      return;
+    }
+
     if (bottomNav) {
       bottomNav.classList.toggle('hidden', state.portal !== 'cloud1');
     }
@@ -2984,6 +3526,11 @@
       });
     });
 
+    const logoutTopBtn = document.getElementById('mob-logout-btn');
+    if (logoutTopBtn) {
+      logoutTopBtn.onclick = observerSignOut;
+    }
+
     const portalTopBtn = document.getElementById('mob-portal-btn');
     if (portalTopBtn) {
       portalTopBtn.onclick = () => openPortal('hub', false);
@@ -2992,6 +3539,10 @@
     const refBtn = document.getElementById('mob-refresh-btn');
     if (refBtn) {
       refBtn.onclick = () => {
+        if (requiresObserverAuth() && !isObserverApproved()) {
+          if (observerSession) loadObserverProfileAndBoot();
+          return;
+        }
         showToast('جاري التحديث...');
         if (state.portal === 'cloud2') {
           loadCloud2Analytics();
@@ -3185,6 +3736,16 @@
     }
 
     await loadRuntimeConfig();
+    if (requiresObserverAuth()) {
+      state.portal = 'hub';
+      observerSession = loadStoredObserverSession();
+      if (observerSession) {
+        await loadObserverProfileAndBoot();
+      } else {
+        render();
+      }
+      return;
+    }
     if (hasCloud2Config()) {
       state.portal = 'hub';
       loadCloud2Analytics();

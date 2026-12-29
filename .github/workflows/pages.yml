@@ -40,19 +40,20 @@ jobs:
             const fs = require("fs");
             const url = String(process.env.SUPABASE_URL || "").trim().replace(/\/+$/, "");
             const anonKey = String(process.env.SUPABASE_ANON_KEY || "").trim();
-            if (!/^https:\/\//i.test(url) || anonKey.length <= 20) {
-              console.error("Missing or invalid SUPABASE_URL / SUPABASE_ANON_KEY secrets.");
-              process.exit(1);
-            }
-            const cfg = { mode: "supabase", url, anonKey, standalone: true };
             const c2Url = String(process.env.CLOUD2_SUPABASE_URL || "").trim().replace(/\/+$/, "");
             const c2Anon = String(process.env.CLOUD2_SUPABASE_ANON_KEY || "").trim();
+            let cfg;
             if (/^https:\/\//i.test(c2Url) && c2Anon.length > 20) {
-              cfg.cloud2Url = c2Url;
-              cfg.cloud2AnonKey = c2Anon;
+              // Secure observer mode: do NOT expose Cloud #1 URL/anonKey in public mobile-config.json
+              cfg = { mode: "supabase", standalone: true, authRequired: true, cloud2Url: c2Url, cloud2AnonKey: c2Anon };
+            } else if (/^https:\/\//i.test(url) && anonKey.length > 20) {
+              cfg = { mode: "supabase", url, anonKey, standalone: true };
+            } else {
+              console.error("Missing or invalid Supabase secrets.");
+              process.exit(1);
             }
             fs.writeFileSync("_site/mobile-config.json", JSON.stringify(cfg));
-            console.log("Generated _site/mobile-config.json (values hidden; hasCloud2=" + Boolean(cfg.cloud2Url) + ").");
+            console.log("Generated _site/mobile-config.json (values hidden; authRequired=" + Boolean(cfg.authRequired) + "; hasCloud2=" + Boolean(cfg.cloud2Url) + ").");
           '
 
       - name: Configure Pages
