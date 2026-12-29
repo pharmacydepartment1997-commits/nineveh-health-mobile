@@ -1,4 +1,4 @@
-/* Nineveh Health — Standalone Observer Monitoring PWA (v2.25.1) */
+/* Nineveh Health — Standalone Observer Monitoring PWA (v2.26.0) */
 (function () {
   'use strict';
 
@@ -1584,13 +1584,18 @@
       dirEl.textContent = state.summary.meta.directorateName + ' / قسم الصيدلة';
     }
     if (srcEl) {
-      if (state.offlineCache) srcEl.textContent = 'نسخة محفوظة بدون اتصال';
+      if (requiresObserverAuth() && !isObserverApproved()) srcEl.textContent = 'بوابة محمية';
+      else if (state.offlineCache) srcEl.textContent = 'نسخة محفوظة بدون اتصال';
       else if (state.source === 'supabase') srcEl.textContent = 'اتصال مباشر';
       else if (state.source === 'server') srcEl.textContent = 'خادم محلي';
       else srcEl.textContent = 'غير متصل';
     }
     if (stEl) {
-      if (state.loading) stEl.innerHTML = '<span class="dot warn"></span>جاري تحديث البيانات...';
+      if (requiresObserverAuth() && !isObserverApproved()) {
+        if (!observerSession) stEl.innerHTML = '<span class="dot warn"></span>يرجى تسجيل الدخول للمشاهدة';
+        else if (observerProfile && observerProfile.status === 'pending') stEl.innerHTML = '<span class="dot warn"></span>حسابك بانتظار موافقة مدير القسم';
+        else stEl.innerHTML = '<span class="dot err"></span>الحساب غير مفعّل حالياً';
+      } else if (state.loading) stEl.innerHTML = '<span class="dot warn"></span>جاري تحديث البيانات...';
       else if (state.offlineCache) stEl.innerHTML = '<span class="dot warn"></span>وضع بدون اتصال — آخر نسخة محفوظة';
       else if (state.error) stEl.innerHTML = '<span class="dot err"></span>تعذر الاتصال';
       else stEl.innerHTML = '<span class="dot"></span>متزامن — جاهز للمتابعة';
@@ -1747,11 +1752,30 @@
     const qYearOpts = `<option value=""${!state.year ? ' selected' : ''}>كل السنوات</option>` +
       qYears.map((y) => `<option value="${escapeHtml(y)}"${y === state.year ? ' selected' : ''}>احتياج سنة ${escapeHtml(y)}</option>`).join('');
 
+    const watchItems = getWatchlistMatchedItems();
+    const watchHtml = watchItems.length ? `
+      <section class="card" style="padding:10px 12px;margin-bottom:10px;border:1.5px solid rgba(245,158,11,0.45);">
+        <div style="font-size:12.5px;font-weight:900;color:#b45309;margin-bottom:6px;">⭐ المواد المراقَبة (${watchItems.length})</div>
+        ${watchItems.map((it) => {
+          const dk = registerDetail(it);
+          const stw = statusMeta(it.status);
+          return `<div class="recent-row" style="margin-bottom:6px;">
+            <div style="min-width:0;flex:1;">
+              <div class="entry-title" style="font-size:12.5px;">${escapeHtml(it.name || it.code)}</div>
+              <div class="entry-meta"><span class="badge ${stw.cls}">${fmtPct(it.coveragePct)}</span><span>متراكم: <b>${fmtNum(it.receivedQty)}</b> / ${fmtNum(it.approvedNeed)}</span></div>
+            </div>
+            <button type="button" class="detail-btn" data-open-detail="${escapeHtml(dk)}">التفاصيل</button>
+          </div>`;
+        }).join('')}
+      </section>
+    ` : '';
+
     return `
       ${renderOfflineBanner()}
       ${renderInstallBanner()}
       ${renderFilterControls()}
       ${fefoStripHtml}
+      ${watchHtml}
 
       <section class="card" id="mob-quick-search-card" style="padding:12px;margin-bottom:12px;border:1.5px solid rgba(13,148,136,0.35);">
         <div style="font-size:12.5px;font-weight:900;color:var(--teal-text);margin-bottom:8px;">🔎 البحث السريع في المواد — الاستلام المتراكم والمتبقي لإكمال 100%</div>
@@ -2248,15 +2272,20 @@
     const pct = Math.max(0, Math.min(100, Number(m.coveragePct) || 0));
     const batches = Array.isArray(m.batches) ? m.batches : [];
     const allocs = Array.isArray(m.allocationsByInst) ? m.allocationsByInst : [];
+    const mKeyWatch = getMaterialKey(m);
+    const isWatched = isInWatchlist(mKeyWatch);
 
     body.innerHTML = `
-      <div class="entry-meta" style="margin-bottom:8px;">
-        ${m.code ? `<span class="badge b-muted mono">${escapeHtml(m.code)}</span>` : ''}
-        ${m.kimadiaCode ? `<span class="badge b-muted mono">K: ${escapeHtml(m.kimadiaCode)}</span>` : ''}
-        ${m.category ? `<span>${escapeHtml(CAT_LABELS[m.category] || m.category)}</span>` : ''}
-        ${m.unit ? `<span>${escapeHtml(m.unit)}</span>` : ''}
-        ${m.year ? `<span>سنة ${escapeHtml(m.year)}</span>` : ''}
-        <span class="badge ${st.cls}">${st.label}</span>
+      <div class="entry-meta" style="margin-bottom:8px;justify-content:space-between;">
+        <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
+          ${m.code ? `<span class="badge b-muted mono">${escapeHtml(m.code)}</span>` : ''}
+          ${m.kimadiaCode ? `<span class="badge b-muted mono">K: ${escapeHtml(m.kimadiaCode)}</span>` : ''}
+          ${m.category ? `<span>${escapeHtml(CAT_LABELS[m.category] || m.category)}</span>` : ''}
+          ${m.unit ? `<span>${escapeHtml(m.unit)}</span>` : ''}
+          ${m.year ? `<span>سنة ${escapeHtml(m.year)}</span>` : ''}
+          <span class="badge ${st.cls}">${st.label}</span>
+        </div>
+        ${!m._isCloud2 && mKeyWatch ? `<button type="button" class="share-btn" id="mob-watch-toggle" style="border-color:${isWatched ? '#f59e0b' : 'var(--border)'};color:${isWatched ? '#b45309' : 'var(--text)'};">${isWatched ? '★ مراقَبة' : '☆ مراقبة'}</button>` : ''}
       </div>
       <div class="stat-grid">
         <div class="stat-box"><div class="k">الاحتياج المعتمد</div><div class="v">${fmtNum(m.approvedNeed)}</div></div>
@@ -2322,6 +2351,14 @@
         </div>
       ` : '<div class="sub-item" style="color:var(--muted);">لا توجد تحصيصات مسجلة لهذه المادة.</div>'}
     `;
+    const wtBtn = body.querySelector('#mob-watch-toggle');
+    if (wtBtn) {
+      wtBtn.onclick = () => {
+        toggleWatchlist(mKeyWatch);
+        renderDetailBody();
+        if (state.tab === 'home') render();
+      };
+    }
   }
 
   async function openMaterialDetail(refKey) {
@@ -2670,21 +2707,77 @@
     }
   }
 
+  function getWatchlistKeys() {
+    try {
+      const arr = JSON.parse(safeGetLS(getScopedKey('nh_obs_watchlist_v1')) || '[]');
+      return Array.isArray(arr) ? arr : [];
+    } catch (e) { return []; }
+  }
+  function isInWatchlist(k) { return Boolean(k && getWatchlistKeys().includes(k)); }
+  function toggleWatchlist(k) {
+    if (!k) return;
+    const list = getWatchlistKeys();
+    const idx = list.indexOf(k);
+    if (idx >= 0) { list.splice(idx, 1); showToast('تمت الإزالة من المواد المراقَبة'); }
+    else { list.unshift(k); showToast('⭐ تمت الإضافة إلى المواد المراقَبة'); }
+    safeSetLS(getScopedKey('nh_obs_watchlist_v1'), JSON.stringify(list.slice(0, 40)));
+  }
+  function getWatchlistMatchedItems() {
+    const keys = new Set(getWatchlistKeys());
+    if (!keys.size) return [];
+    const src = getClientCatalogSource();
+    return src.filter((m) => keys.has(getMaterialKey(m))).slice(0, 15);
+  }
+  function computeUnifiedEarlyWarnings() {
+    if (!state.summary || !state.cloud2Data) return [];
+    const c2Items = Array.isArray(state.cloud2Data.items) ? state.cloud2Data.items : [];
+    const src = getClientCatalogSource();
+    if (!c2Items.length || !src.length) return [];
+    const riskByCode = new Map();
+    const riskByName = new Map();
+    for (const m of src) {
+      const sk = statusMeta(m.status).key;
+      if (sk !== 'missing' && sk !== 'shortage') continue;
+      const nc = normalizeCode(m.code);
+      const nn = normalizeText(m.name);
+      if (nc) riskByCode.set(nc, m);
+      if (nn) riskByName.set(nn, m);
+    }
+    const hits = [];
+    for (const it of c2Items) {
+      const effD = it.daysUntilStockoutFromToday != null ? it.daysUntilStockoutFromToday : it.daysUntilStockout;
+      if (!(it.status === 'stocked_out' || (effD !== null && effD <= 30))) continue;
+      const match = (normalizeCode(it.materialCode) && riskByCode.get(normalizeCode(it.materialCode)))
+        || riskByName.get(normalizeText(it.materialName));
+      if (match) hits.push({ c2: it, c1: match, daysLeft: effD });
+    }
+    return hits.sort((a, b) => (a.daysLeft ?? 0) - (b.daysLeft ?? 0)).slice(0, 5);
+  }
+
   function renderPortalHub() {
     const c1Meta = (state.summary && state.summary.meta) || {};
     const c1DefYr = state.year || pickDefaultYear();
     const c1Kpi = getActiveKpi();
     const c2Meta = (state.cloud2Data && state.cloud2Data.meta) || null;
     const c2Pub = state.cloud2PublishedAt ? fmtBaghdadTime(Date.parse(state.cloud2PublishedAt)) : '';
+    const unifiedAlerts = computeUnifiedEarlyWarnings();
+    const unifiedHtml = unifiedAlerts.length ? `
+      <div class="card" style="border:1.5px solid rgba(220,38,38,0.4);background:var(--err-soft);margin-bottom:12px;">
+        <div style="font-size:13px;font-weight:900;color:var(--err);margin-bottom:6px;">🚨 الإنذار المبكر الموحّد (${unifiedAlerts.length} مواد ذات خطر مزدوج)</div>
+        <div style="font-size:11px;color:var(--text);margin-bottom:6px;">مواد قريبة النفاذ في المستشفيات (≤30 يوماً) وشحيحة أو مفقودة في مخزن القسم بنفس الوقت:</div>
+        ${unifiedAlerts.map((u) => `<div class="sub-item" style="margin-top:4px;font-size:11.5px;"><b>${escapeHtml(u.c2.materialName)}</b> — ${escapeHtml(u.c2.institutionName)} <span class="badge b-err">${u.c2.status === 'stocked_out' ? 'نفدت' : fmtNum(u.daysLeft) + ' ي'}</span> <span class="badge b-warn">مخزن القسم: ${fmtPct(u.c1.coveragePct)}</span></div>`).join('')}
+      </div>
+    ` : '';
 
     return `
       ${renderInstallBanner()}
       <div class="card" style="text-align:center;padding:18px 14px;margin-bottom:12px;">
-        <img src="./assets/icon-192.png?v=20261226" alt="شعار صحة نينوى" style="width:68px;height:68px;border-radius:18px;border:2px solid rgba(245,200,76,0.65);box-shadow:0 6px 18px rgba(15,41,66,0.25);margin:0 auto 10px;display:block;object-fit:cover;">
+        <img src="./assets/icon-192.png?v=20261227e" alt="شعار صحة نينوى" style="width:68px;height:68px;border-radius:18px;border:2px solid rgba(245,200,76,0.65);box-shadow:0 6px 18px rgba(15,41,66,0.25);margin:0 auto 10px;display:block;object-fit:cover;">
         <div style="font-size:16px;font-weight:900;">بوابة المتابعة والرقابة الموحّدة</div>
         <div style="font-size:12px;color:var(--muted);margin-top:3px;">اختر القسم المطلوب لمتابعة المواقف والإحصائيات (قراءة فقط)</div>
         ${observerProfile ? `<div style="margin-top:8px;"><span class="badge b-ok">المراقب المعتمد: ${escapeHtml(observerProfile.full_name)}${observerProfile.department ? ' — ' + escapeHtml(observerProfile.department) : ''}</span></div>` : ''}
       </div>
+      ${unifiedHtml}
 
       <div class="portal-grid">
         <button type="button" class="portal-card c1" id="mob-enter-cloud1">
@@ -3245,6 +3338,7 @@
     if (requiresObserverAuth() && !isObserverApproved()) {
       if (bottomNav) bottomNav.classList.add('hidden');
       if (portalBtn) portalBtn.classList.add('hidden');
+      updateHeader();
       main.innerHTML = renderObserverAuthView();
       bindObserverAuthEvents();
       return;
@@ -3680,6 +3774,11 @@
 
     await loadRuntimeConfig();
     if (requiresObserverAuth()) {
+      // Scrub any legacy unscoped anonymous cache from prior versions on existing devices
+      safeRemoveLS(SUMMARY_CACHE_KEY);
+      safeRemoveLS(CLOUD2_CACHE_KEY);
+      safeRemoveLS(SB_CFG_KEY);
+      idbDel('mobile_catalog').catch(() => {});
       state.portal = 'hub';
       observerSession = loadStoredObserverSession();
       if (observerSession) {
