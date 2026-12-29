@@ -1,4 +1,4 @@
-/* Nineveh Health — Standalone Observer Monitoring PWA (v2.26.0) */
+/* Nineveh Health — Standalone Observer Monitoring PWA (v2.26.1) */
 (function () {
   'use strict';
 
@@ -2856,6 +2856,8 @@
       item.projectedAnnualNeedWithBuffer != null ? `الاحتياج السنوي المتوقع (+هامش أمان): ${fmtNum(item.projectedAnnualNeedWithBuffer)}` : '',
       item.privateApprovedNeed ? `الاحتياج السنوي المعتمد: ${fmtNum(item.privateApprovedNeed)}` : '',
       item.needVariancePct != null ? `الفرق عن الاحتياج المعتمد: ${item.needVariancePct > 0 ? '+' : ''}${fmtPct(item.needVariancePct)}` : '',
+      Number(item.totalTransferredOutQty) > 0 ? `المُناقَل الصادر: ${fmtNum(item.totalTransferredOutQty)}` : '',
+      Number(item.totalTransferredInQty) > 0 ? `المُناقَل الوارد: ${fmtNum(item.totalTransferredInQty)}` : '',
       Number(item.totalDamagedQty) > 0 ? `التالف/المنتهي: ${fmtNum(item.totalDamagedQty)}` : ''
     ];
     return lines.filter(Boolean).join('\n');
@@ -2949,6 +2951,8 @@
           <div class="stat-box"><div class="k">الاحتياج السنوي</div><div class="v c-info">${item.projectedAnnualNeedWithBuffer != null ? fmtNum(item.projectedAnnualNeedWithBuffer) : '—'}</div></div>
         </div>
         ${item.needVariancePct != null ? `<div class="sub-item" style="font-weight:800;">نسبة الفرق عن الاحتياج السنوي المعتمد: <span class="${item.needVariancePct > 15 ? 'c-err' : (item.needVariancePct < -15 ? 'c-info' : 'c-ok')}">${item.needVariancePct > 0 ? '+' : ''}${fmtPct(item.needVariancePct)}</span></div>` : ''}
+        ${Number(item.totalTransferredOutQty) > 0 ? `<div class="sub-item" style="font-weight:800;color:var(--info);">الكمية المُناقَلة الصادرة (مخصومة من المصروف): ${fmtNum(item.totalTransferredOutQty)}${item.unit ? ' ' + escapeHtml(item.unit) : ''}</div>` : ''}
+        ${Number(item.totalTransferredInQty) > 0 ? `<div class="sub-item" style="font-weight:800;color:var(--ok);">الكمية المُناقَلة الواردة خلال الفترة: ${fmtNum(item.totalTransferredInQty)}${item.unit ? ' ' + escapeHtml(item.unit) : ''}</div>` : ''}
         ${Number(item.totalDamagedQty) > 0 ? `<div class="sub-item" style="font-weight:800;color:var(--warn);">كمية التالف / منتهي الصلاحية المبلّغة: ${fmtNum(item.totalDamagedQty)}${item.unit ? ' ' + escapeHtml(item.unit) : ''}</div>` : ''}
         ${item.hasAnomalyIncrease ? '<div class="sub-item" style="font-weight:800;color:var(--warn);">⚠ تنبيه: ارتفاع غير مفسّر في الرصيد بين قراءتين.</div>' : ''}
         ${item.dateOrderAnomaly ? '<div class="sub-item" style="font-weight:800;color:var(--err);">⚠ تنبيه: شذوذ في ترتيب التواريخ.</div>' : ''}
