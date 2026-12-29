@@ -1,4 +1,4 @@
-/* Nineveh Health — Standalone Observer Monitoring PWA (v2.26.1) */
+/* Nineveh Health — Standalone Observer Monitoring PWA (v2.26.4) */
 (function () {
   'use strict';
 
@@ -1593,7 +1593,7 @@
     if (stEl) {
       if (requiresObserverAuth() && !isObserverApproved()) {
         if (!observerSession) stEl.innerHTML = '<span class="dot warn"></span>يرجى تسجيل الدخول للمشاهدة';
-        else if (observerProfile && observerProfile.status === 'pending') stEl.innerHTML = '<span class="dot warn"></span>حسابك بانتظار موافقة مدير القسم';
+        else if (observerProfile && observerProfile.status === 'pending') stEl.innerHTML = '<span class="dot warn"></span>جاري تفعيل الحساب من إدارة النظام';
         else stEl.innerHTML = '<span class="dot err"></span>الحساب غير مفعّل حالياً';
       } else if (state.loading) stEl.innerHTML = '<span class="dot warn"></span>جاري تحديث البيانات...';
       else if (state.offlineCache) stEl.innerHTML = '<span class="dot warn"></span>وضع بدون اتصال — آخر نسخة محفوظة';
@@ -2775,7 +2775,7 @@
         <img src="./assets/icon-192.png?v=20261227e" alt="شعار صحة نينوى" style="width:68px;height:68px;border-radius:18px;border:2px solid rgba(245,200,76,0.65);box-shadow:0 6px 18px rgba(15,41,66,0.25);margin:0 auto 10px;display:block;object-fit:cover;">
         <div style="font-size:16px;font-weight:900;">بوابة المتابعة والرقابة الموحّدة</div>
         <div style="font-size:12px;color:var(--muted);margin-top:3px;">اختر القسم المطلوب لمتابعة المواقف والإحصائيات (قراءة فقط)</div>
-        ${observerProfile ? `<div style="margin-top:8px;"><span class="badge b-ok">المراقب المعتمد: ${escapeHtml(observerProfile.full_name)}${observerProfile.department ? ' — ' + escapeHtml(observerProfile.department) : ''}</span></div>` : ''}
+        ${observerProfile ? `<div style="margin-top:8px;"><span class="badge b-ok">مرحباً، ${escapeHtml(observerProfile.full_name)}${observerProfile.department ? ' — ' + escapeHtml(observerProfile.department) : ''}</span></div>` : ''}
       </div>
       ${unifiedHtml}
 
@@ -3141,7 +3141,7 @@
             <div style="text-align:center;margin-bottom:12px;">
               <img src="./assets/icon-192.png?v=20261227e" alt="شعار صحة نينوى" style="width:60px;height:60px;border-radius:16px;border:2px solid rgba(245,200,76,0.65);margin-bottom:8px;">
               <div style="font-size:15.5px;font-weight:900;">بوابة المتابعة — تسجيل الدخول</div>
-              <div style="font-size:11.5px;color:var(--muted);">مفتوح للتسجيل للجميع — وتُفعّل المشاهدة بعد موافقة مدير قسم الصيدلة</div>
+              <div style="font-size:11.5px;color:var(--muted);">مفتوح للتسجيل للجميع — وتُفعّل المشاهدة مباشرة بعد تفعيل الحساب من إدارة النظام (قسم الصيدلة)</div>
             </div>
             ${errHtml}
             ${tabs}
@@ -3163,7 +3163,7 @@
         <div class="card" style="max-width:480px;margin:10px auto;">
           ${errHtml}
           ${tabs}
-          <div class="auth-notice ok">أنشئ حسابك الشخصي مباشرة — بعد التسجيل سيُرسل طلبك إلى مدير قسم الصيدلة للموافقة وتفعيل الدخول.</div>
+          <div class="auth-notice ok">أنشئ حسابك الشخصي مباشرة — بعد التسجيل يتم تفعيل الحساب من إدارة النظام (قسم الصيدلة).</div>
           <form id="obs-form-register">
             <div class="auth-field"><label>الاسم الثلاثي الكامل</label><input type="text" class="auth-input" id="obs-reg-name" required></div>
             <div class="auth-field"><label>القسم / الشعبة / الجهة (اختياري)</label><input type="text" class="auth-input" id="obs-reg-dept" placeholder="مثال: قسم التفتيش / مكتب المدير العام"></div>
@@ -3195,7 +3195,7 @@
     }
 
     const stTxt = observerProfile.status === 'pending'
-      ? 'طلبك بانتظار موافقة مدير قسم الصيدلة'
+      ? 'جاري تفعيل الحساب من إدارة النظام (قسم الصيدلة)'
       : (observerProfile.status === 'suspended' ? 'تم تجميد هذا الحساب مؤقتاً من الإدارة' : 'تم رفض طلب الانضمام');
     const stCls = observerProfile.status === 'pending' ? 'warn' : 'err';
     return `

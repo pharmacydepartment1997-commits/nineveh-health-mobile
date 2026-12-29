@@ -1,5 +1,5 @@
-/* Service Worker — Nineveh Health Read-Only Mobile PWA (v2.26.1) */
-const CACHE_NAME = 'nh-mobile-20261229-091338';
+/* Service Worker — Nineveh Health Read-Only Mobile PWA (v2.26.4) */
+const CACHE_NAME = 'nh-mobile-20261229-103402';
 const IS_STANDALONE = true;
 const SCOPE_URL = new URL('./', self.location.href);
 
