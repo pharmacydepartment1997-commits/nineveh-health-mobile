@@ -1,4 +1,4 @@
-/* Nineveh Health — Standalone Observer Monitoring PWA (v2.25.0) */
+/* Nineveh Health — Standalone Observer Monitoring PWA (v2.25.1) */
 (function () {
   'use strict';
 
@@ -18,8 +18,6 @@
   let observerSession = null;
   let observerProfile = null;
   let obsAuthTab = 'login'; // 'login' | 'register'
-  let obsRegStep = 1; // 1 = join code, 2 = account details
-  let obsVerifiedCode = '';
   let obsAuthLoading = false;
   let obsAuthError = '';
 
@@ -573,8 +571,6 @@
     saveObserverSession(null);
     observerProfile = null;
     obsAuthTab = 'login';
-    obsRegStep = 1;
-    obsVerifiedCode = '';
     obsAuthError = '';
     render();
   }
@@ -584,11 +580,11 @@
     if (!raw || !observerSession) return;
     try {
       const p = JSON.parse(raw);
-      if (p && p.join_code && p.full_name) {
+      if (p && p.full_name) {
         await cloud2AuthFetch('/rest/v1/rpc/nh_register_observer_profile', {
           method: 'POST',
           body: {
-            p_join_code: p.join_code,
+            p_join_code: '',
             p_full_name: p.full_name,
             p_department: p.department || '',
             p_job_title: p.job_title || '',
@@ -3039,7 +3035,7 @@
       const tabs = `
         <div class="auth-tabs">
           <button type="button" class="auth-tab${obsAuthTab === 'login' ? ' active' : ''}" id="obs-tab-login">تسجيل الدخول</button>
-          <button type="button" class="auth-tab${obsAuthTab === 'register' ? ' active' : ''}" id="obs-tab-register">حساب مراقب جديد</button>
+          <button type="button" class="auth-tab${obsAuthTab === 'register' ? ' active' : ''}" id="obs-tab-register">إنشاء حساب جديد</button>
         </div>
       `;
       if (obsAuthTab === 'login') {
@@ -3047,8 +3043,8 @@
           <div class="card" style="max-width:480px;margin:10px auto;">
             <div style="text-align:center;margin-bottom:12px;">
               <img src="./assets/icon-192.png?v=20261227e" alt="شعار صحة نينوى" style="width:60px;height:60px;border-radius:16px;border:2px solid rgba(245,200,76,0.65);margin-bottom:8px;">
-              <div style="font-size:15.5px;font-weight:900;">تسجيل دخول المراقبين والمدققين</div>
-              <div style="font-size:11.5px;color:var(--muted);">المعلومات محمية ومقصورة على الحسابات المعتمدة من قسم الصيدلة</div>
+              <div style="font-size:15.5px;font-weight:900;">بوابة المتابعة — تسجيل الدخول</div>
+              <div style="font-size:11.5px;color:var(--muted);">مفتوح للتسجيل للجميع — وتُفعّل المشاهدة بعد موافقة مدير قسم الصيدلة</div>
             </div>
             ${errHtml}
             ${tabs}
@@ -3066,36 +3062,19 @@
           </div>
         `;
       }
-      if (obsRegStep === 1) {
-        return `
-          <div class="card" style="max-width:480px;margin:10px auto;">
-            ${errHtml}
-            ${tabs}
-            <div class="auth-notice warn">الخطوة 1 من 2: أدخل رمز انضمام المراقبين الذي يزودك به مدير قسم الصيدلة.</div>
-            <form id="obs-form-step1">
-              <div class="auth-field">
-                <label>رمز انضمام المراقبين</label>
-                <input type="password" class="auth-input ltr" id="obs-reg-code" required autocomplete="off" placeholder="OBS-XXXX">
-              </div>
-              <button type="submit" class="btn btn-primary btn-block auth-btn">التحقق من الرمز والمتابعة</button>
-            </form>
-          </div>
-        `;
-      }
       return `
         <div class="card" style="max-width:480px;margin:10px auto;">
           ${errHtml}
           ${tabs}
-          <div class="auth-notice ok">الخطوة 2 من 2: تم التحقق من رمز المراقبين ✓ — أنشئ حسابك الشخصي ليتم اعتماده من المدير.</div>
-          <form id="obs-form-step2">
+          <div class="auth-notice ok">أنشئ حسابك الشخصي مباشرة — بعد التسجيل سيُرسل طلبك إلى مدير قسم الصيدلة للموافقة وتفعيل الدخول.</div>
+          <form id="obs-form-register">
             <div class="auth-field"><label>الاسم الثلاثي الكامل</label><input type="text" class="auth-input" id="obs-reg-name" required></div>
-            <div class="auth-field"><label>القسم / الشعبة / الجهة الرقابية</label><input type="text" class="auth-input" id="obs-reg-dept" placeholder="مثال: قسم التفتيش / مكتب المدير العام"></div>
-            <div class="auth-field"><label>الصفة الوظيفية</label><input type="text" class="auth-input" id="obs-reg-job"></div>
+            <div class="auth-field"><label>القسم / الشعبة / الجهة (اختياري)</label><input type="text" class="auth-input" id="obs-reg-dept" placeholder="مثال: قسم التفتيش / مكتب المدير العام"></div>
+            <div class="auth-field"><label>الصفة الوظيفية (اختياري)</label><input type="text" class="auth-input" id="obs-reg-job"></div>
             <div class="auth-field"><label>رقم الهاتف (اختياري)</label><input type="tel" class="auth-input ltr" id="obs-reg-phone"></div>
             <div class="auth-field"><label>اسم المستخدم (إنجليزي بدون مسافات)</label><input type="text" class="auth-input ltr" id="obs-reg-user" required placeholder="مثال: ali_insp"></div>
             <div class="auth-field"><label>كلمة المرور (6 أحرف على الأقل)</label><input type="password" class="auth-input ltr" id="obs-reg-pass" minlength="6" required></div>
             <button type="submit" class="btn btn-primary btn-block auth-btn">إنشاء الحساب وإرساله للموافقة</button>
-            <button type="button" class="btn btn-secondary btn-block" id="obs-reg-back">رجوع لتغيير الرمز</button>
           </form>
         </div>
       `;
@@ -3105,12 +3084,11 @@
       return `
         <div class="card" style="max-width:480px;margin:10px auto;">
           ${errHtml}
-          <div class="auth-notice warn">حسابك مسجل الدخول لكن لم يُربط بعد بملف مراقب — أدخل رمز الانضمام وبياناتك لإرساله للموافقة.</div>
+          <div class="auth-notice warn">حسابك مسجل الدخول لكن لم يكتمل إرسال طلب الاعتماد — أدخل بياناتك أدناه لإرساله للموافقة.</div>
           <form id="obs-form-link">
-            <div class="auth-field"><label>رمز انضمام المراقبين</label><input type="password" class="auth-input ltr" id="obs-lk-code" required autocomplete="off"></div>
             <div class="auth-field"><label>الاسم الثلاثي الكامل</label><input type="text" class="auth-input" id="obs-lk-name" required></div>
-            <div class="auth-field"><label>القسم / الجهة الرقابية</label><input type="text" class="auth-input" id="obs-lk-dept"></div>
-            <div class="auth-field"><label>الصفة الوظيفية</label><input type="text" class="auth-input" id="obs-lk-job"></div>
+            <div class="auth-field"><label>القسم / الجهة (اختياري)</label><input type="text" class="auth-input" id="obs-lk-dept"></div>
+            <div class="auth-field"><label>الصفة الوظيفية (اختياري)</label><input type="text" class="auth-input" id="obs-lk-job"></div>
             <div class="auth-field"><label>رقم الهاتف (اختياري)</label><input type="tel" class="auth-input ltr" id="obs-lk-phone"></div>
             <button type="submit" class="btn btn-primary btn-block auth-btn">إرسال طلب الاعتماد</button>
           </form>
@@ -3168,41 +3146,9 @@
       };
     }
 
-    const fS1 = document.getElementById('obs-form-step1');
-    if (fS1) {
-      fS1.onsubmit = async (e) => {
-        e.preventDefault();
-        const code = document.getElementById('obs-reg-code').value.trim();
-        const btn = fS1.querySelector('button[type="submit"]');
-        if (btn) { btn.disabled = true; btn.textContent = 'جاري التحقق...'; }
-        try {
-          const ok = await cloud2AuthFetch('/rest/v1/rpc/nh_verify_observer_code', {
-            method: 'POST',
-            authToken: runtimeConfig.cloud2AnonKey,
-            body: { p_join_code: code }
-          });
-          if (!ok) {
-            obsAuthError = 'رمز انضمام المراقبين غير صحيح أو غير مفعّل بعد.';
-            render();
-            return;
-          }
-          obsVerifiedCode = code;
-          obsRegStep = 2;
-          obsAuthError = '';
-          render();
-        } catch (err) {
-          obsAuthError = translateObsAuthError(err.message);
-          render();
-        }
-      };
-    }
-
-    const bBack = document.getElementById('obs-reg-back');
-    if (bBack) bBack.onclick = () => { obsRegStep = 1; obsVerifiedCode = ''; obsAuthError = ''; render(); };
-
-    const fS2 = document.getElementById('obs-form-step2');
-    if (fS2) {
-      fS2.onsubmit = async (e) => {
+    const fReg = document.getElementById('obs-form-register');
+    if (fReg) {
+      fReg.onsubmit = async (e) => {
         e.preventDefault();
         const fullName = document.getElementById('obs-reg-name').value.trim();
         const dept = document.getElementById('obs-reg-dept').value.trim();
@@ -3211,10 +3157,10 @@
         const email = normalizeObsEmail(document.getElementById('obs-reg-user').value);
         const password = document.getElementById('obs-reg-pass').value;
         if (!email) { obsAuthError = 'يرجى إدخال اسم مستخدم إنجليزي صالح بدون مسافات.'; render(); return; }
-        const btn = fS2.querySelector('button[type="submit"]');
+        const btn = fReg.querySelector('button[type="submit"]');
         if (btn) { btn.disabled = true; btn.textContent = 'جاري إنشاء الحساب...'; }
         try {
-          const regMeta = { join_code: obsVerifiedCode, full_name: fullName, department: dept, job_title: job, phone, email };
+          const regMeta = { full_name: fullName, department: dept, job_title: job, phone, email };
           safeSetLS(OBS_PENDING_REG_KEY, JSON.stringify(regMeta));
           const su = await cloud2AuthFetch('/auth/v1/signup', {
             method: 'POST',
@@ -3234,14 +3180,11 @@
           if (activeSess && activeSess.access_token) {
             saveObserverSession(activeSess);
             await completePendingObserverRegistration();
-            obsVerifiedCode = '';
-            obsRegStep = 1;
             showToast('تم إرسال طلبك بنجاح بانتظار موافقة المدير ✓');
             await loadObserverProfileAndBoot();
           } else {
             obsAuthTab = 'login';
-            obsRegStep = 1;
-            obsAuthError = 'تم إنشاء الحساب — سجّل الدخول الآن لإكمال ربط الطلب.';
+            obsAuthError = 'تم إنشاء الحساب — سجّل الدخول الآن لإكمال إرسال الطلب.';
             render();
           }
         } catch (err) {
@@ -3261,7 +3204,7 @@
           await cloud2AuthFetch('/rest/v1/rpc/nh_register_observer_profile', {
             method: 'POST',
             body: {
-              p_join_code: document.getElementById('obs-lk-code').value.trim(),
+              p_join_code: '',
               p_full_name: document.getElementById('obs-lk-name').value.trim(),
               p_department: document.getElementById('obs-lk-dept').value.trim(),
               p_job_title: document.getElementById('obs-lk-job').value.trim(),
