@@ -3123,6 +3123,107 @@
     `;
   }
 
+  const ABOUT_DISCLAIMER_FULL = 'هذا التطبيق هو أداة رقمية مساندة غير رسمية وُضعت لتبسيط الرقابة والمتابعة وتوحيد المواقف وتقليل العبء الإداري، ولا يُعدّ وثيقة رسمية ولا يُغني بأي حال عن الكتب والمخاطبات الرسمية أو السجلات المخزنية المعتمدة. جميع الأرقام والمؤشرات المعروضة فيه استرشادية وتخضع للتدقيق والاعتماد وفق السجلات والكتب الرسمية فقط.';
+  const ABOUT_DISCLAIMER_SHORT = 'تنويه: هذا التطبيق أداة رقمية مساندة غير رسمية لتبسيط المتابعة والمواقف، ولا يُغني عن المخاطبات والكتب الرسمية المعتمدة.';
+
+  async function openMobileAboutModal() {
+    const ov = document.getElementById('mob-about-overlay');
+    const body = document.getElementById('mob-about-body');
+    if (!ov || !body) return;
+    const canMsg = Boolean(observerSession && observerProfile && observerProfile.status === 'approved' && runtimeConfig && runtimeConfig.cloud2Url);
+    body.innerHTML = `
+      <div class="auth-notice warn" style="line-height:1.75;">
+        <strong>⚠ تنويه وإخلاء مسؤولية مهم:</strong><br>${escapeHtml(ABOUT_DISCLAIMER_FULL)}
+      </div>
+      <div style="background:var(--surface-2);border:1px solid var(--border);border-radius:12px;padding:12px;font-size:12.5px;line-height:1.75;margin-bottom:10px;">
+        <div style="font-weight:900;margin-bottom:4px;">حول التطبيق — الإصدار <span dir="ltr">v2.26.7</span></div>
+        <div style="color:var(--muted);">منصة قراءة فقط لمتابعة مؤشرات ومواقف الأدوية والمستلزمات الصحية بشكل ميسّر بعد اعتماد الحساب من إدارة النظام.</div>
+      </div>
+      <details open style="background:var(--surface-2);border:1px solid var(--border);border-radius:12px;padding:10px 12px;font-size:12.5px;line-height:1.75;margin-bottom:10px;">
+        <summary style="font-weight:900;cursor:pointer;">📖 دليل الاستخدام السريع</summary>
+        <ul style="margin:6px 0 0;padding-right:18px;">
+          <li><strong>النافذة الأولى (الموقف المخزني):</strong> تعرض آخر المواد المستلمة ونسب التغطية مع بحث مباشر واختيار سنة الاحتياج.</li>
+          <li><strong>النافذة الثانية (موقف المؤسسات):</strong> تعرض تحليلات الصرف الفعلي والتغطية المتوقعة ومؤشرات الشحّ والفروقات.</li>
+          <li><strong>التحقق من QR:</strong> لمطابقة الكشوف الورقية رقمياً من الزر العلوي.</li>
+          <li><strong>التثبيت على الهاتف:</strong> من Chrome على أندرويد (تثبيت التطبيق)، أو من Safari على آيفون (مشاركة ← إضافة إلى الشاشة الرئيسية).</li>
+        </ul>
+      </details>
+      <div style="background:var(--surface-2);border:1px solid var(--border);border-radius:12px;padding:12px;">
+        <div style="font-weight:900;font-size:13px;margin-bottom:6px;">✉️ إرسال رسالة أو ملاحظة لإدارة النظام</div>
+        ${canMsg ? `
+          <form id="mob-support-form">
+            <div class="auth-field">
+              <label>التصنيف</label>
+              <select class="auth-input" id="ms-cat">
+                <option value="feedback">ملاحظة عامة</option>
+                <option value="issue">مشكلة تقنية</option>
+                <option value="suggestion">اقتراح تطوير</option>
+              </select>
+            </div>
+            <div class="auth-field">
+              <label>نص الرسالة</label>
+              <textarea class="auth-input" id="ms-msg" rows="3" maxlength="1500" required placeholder="اكتب رسالتك هنا — تصل مباشرة إلى لوحة إدارة النظام فقط..."></textarea>
+            </div>
+            <button type="submit" class="btn btn-primary btn-block auth-btn" id="ms-submit">إرسال الرسالة لإدارة النظام</button>
+          </form>
+          <div id="ms-history" style="margin-top:10px;"></div>
+        ` : `
+          <div class="auth-notice warn" style="margin-bottom:0;">تُفعّل خانة مراسلة إدارة النظام تلقائياً بعد تسجيل الدخول وتفعيل حسابك.</div>
+        `}
+      </div>
+    `;
+    ov.classList.remove('hidden');
+
+    if (canMsg) {
+      const histEl = body.querySelector('#ms-history');
+      const loadSent = async () => {
+        if (!histEl) return;
+        try {
+          const rows = await cloud2AuthFetch('/rest/v1/nh_support_messages?select=id,category,message_text,status,created_at&order=created_at.desc&limit=5');
+          if (!Array.isArray(rows) || !rows.length) { histEl.innerHTML = ''; return; }
+          histEl.innerHTML = `<div style="font-size:11.5px;font-weight:800;color:var(--muted);margin-bottom:4px;">آخر رسائلك المرسلة:</div>` + rows.map((r) => {
+            const st = r.status === 'unread' ? 'بانتظار القراءة' : 'تمت القراءة ✓';
+            return `<div style="background:var(--surface);border:1px solid var(--border);border-radius:10px;padding:7px 9px;font-size:11.5px;margin-bottom:5px;">
+              <div style="display:flex;justify-content:space-between;color:var(--muted);margin-bottom:2px;"><span dir="ltr">${escapeHtml(String(r.created_at || '').slice(0, 10))}</span><span>${st}</span></div>
+              <div style="white-space:pre-wrap;">${escapeHtml(r.message_text || '')}</div>
+            </div>`;
+          }).join('');
+        } catch (e) { histEl.innerHTML = ''; }
+      };
+      loadSent();
+
+      const fSup = body.querySelector('#mob-support-form');
+      if (fSup) {
+        fSup.onsubmit = async (e) => {
+          e.preventDefault();
+          const btn = body.querySelector('#ms-submit');
+          const cat = body.querySelector('#ms-cat').value;
+          const msg = body.querySelector('#ms-msg').value.trim();
+          if (msg.length < 3) { showToast('يرجى كتابة نص رسالة واضح (3 أحرف على الأقل)'); return; }
+          if (btn) { btn.disabled = true; btn.textContent = 'جاري الإرسال...'; }
+          try {
+            await cloud2AuthFetch('/rest/v1/rpc/nh_submit_support_message', {
+              method: 'POST',
+              body: { p_app_kind: 'mobile', p_category: cat, p_message: msg }
+            });
+            body.querySelector('#ms-msg').value = '';
+            showToast('تم إرسال رسالتك إلى إدارة النظام بنجاح ✓');
+            await loadSent();
+          } catch (err) {
+            const m = String((err && err.message) || '');
+            if (/nh_submit_support_message|does not exist|schema cache|404/i.test(m)) {
+              showToast('خدمة الرسائل قيد التفعيل حالياً من إدارة النظام');
+            } else {
+              showToast('تعذر الإرسال: ' + translateObsAuthError(m));
+            }
+          } finally {
+            if (btn) { btn.disabled = false; btn.textContent = 'إرسال الرسالة لإدارة النظام'; }
+          }
+        };
+      }
+    }
+  }
+
   function renderObserverAuthView() {
     if (obsAuthLoading) {
       return '<div class="card empty-state">جاري التحقق من حالة حساب المراقب...</div>';
@@ -3156,6 +3257,8 @@
               </div>
               <button type="submit" class="btn btn-primary btn-block auth-btn">دخول إلى البوابة</button>
             </form>
+            <div class="auth-notice warn" style="margin-top:12px;margin-bottom:8px;font-size:11.5px;line-height:1.65;">${escapeHtml(ABOUT_DISCLAIMER_SHORT)}</div>
+            <button type="button" class="btn btn-secondary btn-block" id="obs-auth-about-btn">ℹ️ حول التطبيق وإخلاء المسؤولية ودليل الاستخدام</button>
           </div>
         `;
       }
@@ -3173,6 +3276,8 @@
             <div class="auth-field"><label>كلمة المرور (6 أحرف على الأقل)</label><input type="password" class="auth-input ltr" id="obs-reg-pass" minlength="6" required></div>
             <button type="submit" class="btn btn-primary btn-block auth-btn">إنشاء الحساب وإرساله للموافقة</button>
           </form>
+          <div class="auth-notice warn" style="margin-top:12px;margin-bottom:8px;font-size:11.5px;line-height:1.65;">${escapeHtml(ABOUT_DISCLAIMER_SHORT)}</div>
+          <button type="button" class="btn btn-secondary btn-block" id="obs-auth-about-btn">ℹ️ حول التطبيق وإخلاء المسؤولية ودليل الاستخدام</button>
         </div>
       `;
     }
@@ -3213,6 +3318,8 @@
   }
 
   function bindObserverAuthEvents() {
+    const obsAboutBtn = document.getElementById('obs-auth-about-btn');
+    if (obsAboutBtn) obsAboutBtn.onclick = openMobileAboutModal;
     const tLog = document.getElementById('obs-tab-login');
     const tReg = document.getElementById('obs-tab-register');
     if (tLog) tLog.onclick = () => { obsAuthTab = 'login'; obsAuthError = ''; render(); };
@@ -3685,6 +3792,13 @@
       }
       return { valid, expectedChk, data: map };
     }
+
+    const aboutBtn = document.getElementById('mob-about-btn');
+    const aboutOv = document.getElementById('mob-about-overlay');
+    const aboutClose = document.getElementById('mob-about-close');
+    if (aboutBtn) aboutBtn.onclick = openMobileAboutModal;
+    if (aboutClose && aboutOv) aboutClose.onclick = () => aboutOv.classList.add('hidden');
+    if (aboutOv) aboutOv.onclick = (e) => { if (e.target === aboutOv) aboutOv.classList.add('hidden'); };
 
     const qrBtn = document.getElementById('mob-qr-btn');
     const qrOv = document.getElementById('mob-qr-overlay');
