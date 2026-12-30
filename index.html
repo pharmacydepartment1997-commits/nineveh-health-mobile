@@ -736,12 +736,13 @@
           <div class="brand-title" id="mob-dir-name">دائرة صحة نينوى / قسم الصيدلة</div>
           <div class="brand-sub">
             <span class="ro-pill">قراءة فقط</span>
-            <span class="ro-pill" style="background:rgba(245,200,76,0.22);border-color:rgba(245,200,76,0.5);color:#fde68a;">v2.26.7</span>
+            <span class="ro-pill" style="background:rgba(245,200,76,0.22);border-color:rgba(245,200,76,0.5);color:#fde68a;">v2.27.0</span>
             <span id="mob-source-badge">جاري الاتصال...</span>
           </div>
         </div>
       </div>
       <div class="top-actions">
+        <button type="button" class="icon-btn hidden" id="mob-inquiry-btn" title="إرسال استعلام مباشر ومتابعة الردود" aria-label="استعلام مباشر" style="width:auto;padding:0 9px;font-size:11px;font-weight:800;background:rgba(13,148,136,0.92);">+ استعلام</button>
         <button type="button" class="icon-btn hidden" id="mob-portal-btn" title="البوابة الرئيسية" aria-label="البوابة الرئيسية" style="width:auto;padding:0 9px;font-size:11px;font-weight:800;">⇄ البوابة</button>
         <button type="button" class="icon-btn" id="mob-qr-btn" title="التحقق من رمز QR للكشف" aria-label="التحقق من QR">QR</button>
         <button type="button" class="icon-btn" id="mob-refresh-btn" title="تحديث البيانات" aria-label="تحديث البيانات">↻</button>
@@ -855,8 +856,18 @@
     </div>
   </div>
 
+  <div class="overlay hidden" id="mob-inquiry-overlay" role="dialog" aria-modal="true" aria-label="إرسال استعلام مباشر">
+    <div class="drawer">
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
+        <h3 style="margin:0;font-size:15px;font-weight:900;">الاستعلامات المباشرة للمؤسسات</h3>
+        <button type="button" class="btn btn-secondary" id="mob-inquiry-close" style="padding:5px 10px;">إغلاق</button>
+      </div>
+      <div id="mob-inquiry-body" style="margin-top:10px;"></div>
+    </div>
+  </div>
+
   <div class="toast hidden" id="mob-toast"></div>
 
-  <script src="./mobile.js?v=20261229-111136"></script>
+  <script src="./mobile.js?v=20261230-061332"></script>
 </body>
 </html>

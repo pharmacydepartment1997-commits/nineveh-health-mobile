@@ -3136,7 +3136,7 @@
         <strong>⚠ تنويه وإخلاء مسؤولية مهم:</strong><br>${escapeHtml(ABOUT_DISCLAIMER_FULL)}
       </div>
       <div style="background:var(--surface-2);border:1px solid var(--border);border-radius:12px;padding:12px;font-size:12.5px;line-height:1.75;margin-bottom:10px;">
-        <div style="font-weight:900;margin-bottom:4px;">حول التطبيق — الإصدار <span dir="ltr">v2.26.7</span></div>
+        <div style="font-weight:900;margin-bottom:4px;">حول التطبيق — الإصدار <span dir="ltr">v2.27.0</span></div>
         <div style="color:var(--muted);">منصة قراءة فقط لمتابعة مؤشرات ومواقف الأدوية والمستلزمات الصحية بشكل ميسّر بعد اعتماد الحساب من إدارة النظام.</div>
       </div>
       <details open style="background:var(--surface-2);border:1px solid var(--border);border-radius:12px;padding:10px 12px;font-size:12.5px;line-height:1.75;margin-bottom:10px;">
@@ -3222,6 +3222,187 @@
         };
       }
     }
+  }
+
+  let obsInqTab = 'send';
+  let obsInqInsts = [];
+  let obsInqSelectedIds = new Set();
+  let obsInqInstSearch = '';
+
+  async function openObserverInquiryModal() {
+    const ov = document.getElementById('mob-inquiry-overlay');
+    const body = document.getElementById('mob-inquiry-body');
+    if (!ov || !body) return;
+    if (!(observerSession && observerProfile && observerProfile.status === 'approved' && observerProfile.can_create_inquiry)) {
+      showToast('حسابك غير مخوّل حالياً لإنشاء استعلامات مباشرة');
+      return;
+    }
+    ov.classList.remove('hidden');
+    const renderInqDrawer = async () => {
+      const matNames = [];
+      const seenMat = new Set();
+      const pushMat = (nm) => {
+        const clean = String(nm || '').trim();
+        if (clean && !seenMat.has(clean)) { seenMat.add(clean); matNames.push(clean); }
+      };
+      if (Array.isArray(state.catalogItems)) state.catalogItems.forEach((m) => pushMat(m.name || m.nm));
+      if (state.summary && Array.isArray(state.summary.recentArrivals)) state.summary.recentArrivals.forEach((m) => pushMat(m.name));
+      if (state.summary && Array.isArray(state.summary.coverageItems)) state.summary.coverageItems.forEach((m) => pushMat(m.name));
+
+      const tabsHtml = `
+        <div class="auth-tabs" style="margin-bottom:10px;">
+          <button type="button" class="auth-tab${obsInqTab === 'send' ? ' active' : ''}" id="oi-tab-send">إرسال استعلام جديد</button>
+          <button type="button" class="auth-tab${obsInqTab === 'mine' ? ' active' : ''}" id="oi-tab-mine">استعلاماتي وردود المؤسسات</button>
+        </div>
+      `;
+
+      if (obsInqTab === 'send') {
+        if (!obsInqInsts.length) {
+          body.innerHTML = `${tabsHtml}<div class="empty-state">جاري تحميل قائمة المؤسسات...</div>`;
+          try {
+            const list = await cloud2AuthFetch('/rest/v1/rpc/nh_list_active_institutions', { method: 'POST', body: {} });
+            obsInqInsts = Array.isArray(list) ? list : [];
+          } catch (e) { obsInqInsts = []; }
+        }
+        const q = obsInqInstSearch.trim().toLowerCase();
+        const filtered = obsInqInsts.filter((i) => !q || String(i.name || '').toLowerCase().includes(q));
+        body.innerHTML = `
+          ${tabsHtml}
+          <form id="oi-form">
+            <div class="auth-field">
+              <label>اسم المادة (مع اقتراح تلقائي)</label>
+              <input type="text" class="auth-input" id="oi-mat" list="oi-mat-list" required placeholder="ابدأ بكتابة اسم المادة...">
+              <datalist id="oi-mat-list">${matNames.slice(0, 350).map((n) => `<option value="${escapeHtml(n)}">`).join('')}</datalist>
+            </div>
+            <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
+              <div class="auth-field"><label>الوحدة (اختياري)</label><input type="text" class="auth-input" id="oi-unit" placeholder="علبة / فيال"></div>
+              <div class="auth-field"><label>الرمز (اختياري)</label><input type="text" class="auth-input ltr" id="oi-code"></div>
+            </div>
+            <div class="auth-field">
+              <label>نوع الاستعلام</label>
+              <select class="auth-input" id="oi-src">
+                <option value="stock_check">جرد الرصيد الحالي (بدون كمية تحصيص)</option>
+                <option value="allocation">تأكيد استلام تحصيص</option>
+                <option value="purchase">تأكيد استلام مشتريات</option>
+                <option value="transfer">تأكيد استلام مناقلة</option>
+              </select>
+            </div>
+            <div class="auth-field">
+              <label>ملاحظة للمؤسسة (اختياري)</label>
+              <input type="text" class="auth-input" id="oi-note" placeholder="أي توضيح للمخول">
+            </div>
+            <div class="auth-field">
+              <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:4px;">
+                <label style="margin:0;">المؤسسات (<span id="oi-cnt">${obsInqSelectedIds.size}</span>)</label>
+                <button type="button" class="btn btn-secondary" id="oi-clr" style="padding:3px 8px;font-size:11px;">مسح التحديد</button>
+              </div>
+              <input type="search" class="auth-input" id="oi-search" placeholder="بحث في أسماء المؤسسات..." value="${escapeHtml(obsInqInstSearch)}" style="margin-bottom:6px;">
+              <div id="oi-inst-list" style="max-height:175px;overflow-y:auto;border:1px solid var(--border);border-radius:10px;padding:4px 8px;background:var(--surface-2);">
+                ${filtered.length ? filtered.map((i) => `<label style="display:flex;align-items:center;gap:8px;padding:6px 2px;border-bottom:1px solid var(--border);font-size:12.5px;cursor:pointer;"><input type="checkbox" class="oi-chk" value="${escapeHtml(i.id)}"${obsInqSelectedIds.has(i.id) ? ' checked' : ''}><span>${escapeHtml(i.name)}</span></label>`).join('') : '<div style="padding:10px;font-size:12px;color:var(--muted);text-align:center;">لا توجد مؤسسات مطابقة.</div>'}
+              </div>
+            </div>
+            <button type="submit" class="btn btn-primary btn-block auth-btn" id="oi-submit">إرسال الاستعلام للمؤسسات المحددة</button>
+            <div style="font-size:11px;color:var(--muted);margin-top:6px;text-align:center;">تُدمج الردود تلقائياً في إحصائيات لوحة المدير وتقارير Excel.</div>
+          </form>
+        `;
+        body.querySelector('#oi-tab-send').onclick = () => { obsInqTab = 'send'; renderInqDrawer(); };
+        body.querySelector('#oi-tab-mine').onclick = () => { obsInqTab = 'mine'; renderInqDrawer(); };
+        const bindChks = () => {
+          body.querySelectorAll('.oi-chk').forEach((c) => {
+            c.onchange = () => {
+              if (c.checked) obsInqSelectedIds.add(c.value);
+              else obsInqSelectedIds.delete(c.value);
+              const cnt = body.querySelector('#oi-cnt');
+              if (cnt) cnt.textContent = obsInqSelectedIds.size;
+            };
+          });
+        };
+        bindChks();
+        const sInp = body.querySelector('#oi-search');
+        if (sInp) sInp.oninput = () => {
+          obsInqInstSearch = sInp.value;
+          const q2 = obsInqInstSearch.trim().toLowerCase();
+          const f2 = obsInqInsts.filter((i) => !q2 || String(i.name || '').toLowerCase().includes(q2));
+          const listEl = body.querySelector('#oi-inst-list');
+          if (listEl) {
+            listEl.innerHTML = f2.length ? f2.map((i) => `<label style="display:flex;align-items:center;gap:8px;padding:6px 2px;border-bottom:1px solid var(--border);font-size:12.5px;cursor:pointer;"><input type="checkbox" class="oi-chk" value="${escapeHtml(i.id)}"${obsInqSelectedIds.has(i.id) ? ' checked' : ''}><span>${escapeHtml(i.name)}</span></label>`).join('') : '<div style="padding:10px;font-size:12px;color:var(--muted);text-align:center;">لا توجد مؤسسات مطابقة.</div>';
+            bindChks();
+          }
+        };
+        const clr = body.querySelector('#oi-clr');
+        if (clr) clr.onclick = () => { obsInqSelectedIds.clear(); renderInqDrawer(); };
+        const frm = body.querySelector('#oi-form');
+        if (frm) frm.onsubmit = async (e) => {
+          e.preventDefault();
+          if (!obsInqSelectedIds.size) { showToast('يرجى اختيار مؤسسة واحدة على الأقل'); return; }
+          const mat = body.querySelector('#oi-mat').value.trim();
+          const btn = body.querySelector('#oi-submit');
+          btn.disabled = true; btn.textContent = 'جاري الإرسال...';
+          try {
+            const res = await cloud2AuthFetch('/rest/v1/rpc/nh_observer_create_inquiry', {
+              method: 'POST',
+              body: {
+                p_institution_ids: Array.from(obsInqSelectedIds),
+                p_material_name: mat,
+                p_material_code: body.querySelector('#oi-code').value.trim(),
+                p_unit: body.querySelector('#oi-unit').value.trim(),
+                p_source_type: body.querySelector('#oi-src').value,
+                p_prompt_note: body.querySelector('#oi-note').value.trim(),
+                p_year: String(new Date().getFullYear())
+              }
+            });
+            obsInqSelectedIds.clear();
+            showToast(`تم إرسال الاستعلام إلى ${(res && res.createdCount) || 0} مؤسسة ✓`);
+            obsInqTab = 'mine';
+            renderInqDrawer();
+          } catch (err) {
+            const m = String((err && err.message) || '');
+            if (/nh_observer_create_inquiry|does not exist|schema cache|404/i.test(m)) {
+              showToast('ميزة الاستعلام المباشر قيد التفعيل من إدارة النظام');
+            } else {
+              showToast('تعذر الإرسال: ' + translateObsAuthError(m));
+            }
+            btn.disabled = false; btn.textContent = 'إرسال الاستعلام للمؤسسات المحددة';
+          }
+        };
+      } else {
+        body.innerHTML = `${tabsHtml}<div class="empty-state">جاري تحميل استعلاماتك...</div>`;
+        body.querySelector('#oi-tab-send').onclick = () => { obsInqTab = 'send'; renderInqDrawer(); };
+        body.querySelector('#oi-tab-mine').onclick = () => { obsInqTab = 'mine'; renderInqDrawer(); };
+        try {
+          const r = await cloud2AuthFetch('/rest/v1/rpc/nh_get_my_dispatched_inquiries', { method: 'POST', body: {} });
+          const items = (r && Array.isArray(r.items)) ? r.items : [];
+          body.innerHTML = `
+            ${tabsHtml}
+            ${items.length ? items.map((it) => {
+              const answered = it.status === 'answered' || it.reported_qty != null;
+              return `<div style="background:var(--surface-2);border:1px solid var(--border);border-radius:12px;padding:10px;margin-bottom:8px;font-size:12.5px;">
+                <div style="display:flex;justify-content:space-between;gap:6px;flex-wrap:wrap;">
+                  <strong>${escapeHtml(it.material_name || '')}</strong>
+                  <span class="ro-pill" style="background:${answered ? 'var(--ok-soft)' : 'var(--warn-soft)'};color:${answered ? 'var(--ok)' : 'var(--warn)'};">${answered ? 'تم الرد ✓' : 'بانتظار رد المؤسسة'}</span>
+                </div>
+                <div style="font-size:11.5px;color:var(--muted);margin-top:2px;">${escapeHtml(it.institution_name || '')} • <span dir="ltr">${escapeHtml(String(it.sent_at || '').slice(0, 10))}</span></div>
+                ${answered ? `<div style="margin-top:5px;color:var(--ok);line-height:1.6;">
+                  الكمية المبلّغ عنها: <b>${fmtNum(it.reported_qty)}</b> ${escapeHtml(it.unit || '')}
+                  ${Number(it.opening_stock_qty) > 0 ? ` • رصيد سابق: <b>${fmtNum(it.opening_stock_qty)}</b>` : ''}
+                  ${Number(it.transferred_out_qty) > 0 ? ` • مناقلة صادرة: <b>${fmtNum(it.transferred_out_qty)}</b>` : ''}
+                  ${Number(it.transferred_in_qty) > 0 ? ` • مناقلة واردة: <b>${fmtNum(it.transferred_in_qty)}</b>` : ''}
+                  ${Number(it.damaged_or_expired_qty) > 0 ? ` • تالف: <b>${fmtNum(it.damaged_or_expired_qty)}</b>` : ''}
+                  <br><span style="font-size:11px;color:var(--muted);">المخول: ${escapeHtml(it.rep_full_name || '')} (${escapeHtml(it.event_date || '')})${it.response_notes ? ` — ${escapeHtml(it.response_notes)}` : ''}</span>
+                </div>` : ''}
+              </div>`;
+            }).join('') : '<div class="empty-state">لم ترسل أي استعلامات بعد.</div>'}
+          `;
+          body.querySelector('#oi-tab-send').onclick = () => { obsInqTab = 'send'; renderInqDrawer(); };
+          body.querySelector('#oi-tab-mine').onclick = () => { obsInqTab = 'mine'; renderInqDrawer(); };
+        } catch (err) {
+          body.innerHTML = `${tabsHtml}<div class="auth-notice warn">تعذر جلب الاستعلامات — تأكد من تفعيل تحديث النظام في السحابة.</div>`;
+          body.querySelector('#oi-tab-send').onclick = () => { obsInqTab = 'send'; renderInqDrawer(); };
+          body.querySelector('#oi-tab-mine').onclick = () => { obsInqTab = 'mine'; renderInqDrawer(); };
+        }
+      }
+    };
+    renderInqDrawer();
   }
 
   function renderObserverAuthView() {
@@ -3438,12 +3619,17 @@
     const bottomNav = document.querySelector('.bottom-nav');
     const portalBtn = document.getElementById('mob-portal-btn');
     const logoutBtn = document.getElementById('mob-logout-btn');
+    const inqBtn = document.getElementById('mob-inquiry-btn');
     const settingsBtn = document.getElementById('mob-settings-btn');
     if (settingsBtn) {
       settingsBtn.classList.toggle('hidden', requiresObserverAuth());
     }
     if (logoutBtn) {
       logoutBtn.classList.toggle('hidden', !(requiresObserverAuth() && observerSession));
+    }
+    if (inqBtn) {
+      const canInq = Boolean(observerSession && observerProfile && observerProfile.status === 'approved' && observerProfile.can_create_inquiry);
+      inqBtn.classList.toggle('hidden', !canInq);
     }
 
     if (requiresObserverAuth() && !isObserverApproved()) {
@@ -3799,6 +3985,13 @@
     if (aboutBtn) aboutBtn.onclick = openMobileAboutModal;
     if (aboutClose && aboutOv) aboutClose.onclick = () => aboutOv.classList.add('hidden');
     if (aboutOv) aboutOv.onclick = (e) => { if (e.target === aboutOv) aboutOv.classList.add('hidden'); };
+
+    const inqBtn = document.getElementById('mob-inquiry-btn');
+    const inqOv = document.getElementById('mob-inquiry-overlay');
+    const inqClose = document.getElementById('mob-inquiry-close');
+    if (inqBtn) inqBtn.onclick = openObserverInquiryModal;
+    if (inqClose && inqOv) inqClose.onclick = () => inqOv.classList.add('hidden');
+    if (inqOv) inqOv.onclick = (e) => { if (e.target === inqOv) inqOv.classList.add('hidden'); };
 
     const qrBtn = document.getElementById('mob-qr-btn');
     const qrOv = document.getElementById('mob-qr-overlay');
