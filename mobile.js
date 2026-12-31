@@ -1537,7 +1537,30 @@
     const todayYmd = getTodayBaghdadYmd();
     const cutoffYmd = (sum.meta && sum.meta.thirtyDaysAgoYmd) ? String(sum.meta.thirtyDaysAgoYmd) : subtractDaysYmd(todayYmd, 30);
 
+    const extractFromEntries = (ignoreCutoff) => {
+      const out = [];
+      for (const e of (Array.isArray(sum.recentEntries) ? sum.recentEntries : [])) {
+        const d = parseYmd(e && e.voucherDate);
+        if (!ignoreCutoff && (!d || (cutoffYmd && d < cutoffYmd))) continue;
+        for (const ln of (Array.isArray(e.items) ? e.items : [])) {
+          if (!ln || (Number(ln.receivedQty) || 0) <= 0) continue;
+          if (state.year && String(ln.year || '') !== state.year) continue;
+          if (state.category !== 'all' && String(ln.category || '') !== state.category) continue;
+          out.push(Object.assign({}, ln, {
+            voucherNo: e.voucherNo || '',
+            bookNo: e.bookNo || '',
+            purchaseType: e.purchaseType || 'kimadia',
+            voucherDate: d || String(e.voucherDate || ''),
+            supplier: e.supplier || '',
+            targetInstitution: e.targetInstitution || ''
+          }));
+        }
+      }
+      return out;
+    };
+
     let list = [];
+    let isFallbackRecent = false;
     if (Array.isArray(sum.recentReceivedMaterials30d)) {
       list = sum.recentReceivedMaterials30d.filter((m) => {
         if (!m) return false;
@@ -1547,23 +1570,11 @@
         return Boolean(d && (!cutoffYmd || d >= cutoffYmd));
       });
     } else if (Array.isArray(sum.recentEntries)) {
-      for (const e of sum.recentEntries) {
-        const d = parseYmd(e && e.voucherDate);
-        if (!d || (cutoffYmd && d < cutoffYmd)) continue;
-        for (const ln of (Array.isArray(e.items) ? e.items : [])) {
-          if (!ln || (Number(ln.receivedQty) || 0) <= 0) continue;
-          if (state.year && String(ln.year || '') !== state.year) continue;
-          if (state.category !== 'all' && String(ln.category || '') !== state.category) continue;
-          list.push(Object.assign({}, ln, {
-            voucherNo: e.voucherNo || '',
-            bookNo: e.bookNo || '',
-            purchaseType: e.purchaseType || 'kimadia',
-            voucherDate: d,
-            supplier: e.supplier || '',
-            targetInstitution: e.targetInstitution || ''
-          }));
-        }
-      }
+      list = extractFromEntries(false);
+    }
+    if (!list.length && Array.isArray(sum.recentEntries) && sum.recentEntries.length > 0) {
+      list = extractFromEntries(true);
+      if (list.length) isFallbackRecent = true;
     }
     list.sort((a, b) => {
       const da = parseYmd(a.voucherDate);
@@ -1571,6 +1582,7 @@
       if (db !== da) return db.localeCompare(da);
       return String(b.voucherNo || b.bookNo || '').localeCompare(String(a.voucherNo || a.bookNo || ''));
     });
+    if (isFallbackRecent) list._isFallbackRecent = true;
     return list;
   }
 
@@ -1679,6 +1691,7 @@
   // User-specified Home screen: STRICTLY TWO PANELS ONLY
   function renderHome() {
     const recentAll = getRecent30Materials();
+    const isFallbackRecent = Boolean(recentAll && recentAll._isFallbackRecent);
     const recentShown = recentAll.slice(0, state.recent30Limit);
     const recentHtml = recentShown.length ? recentShown.map((it) => {
       const st = statusMeta(it.status);
@@ -1728,6 +1741,7 @@
               ${docLabel ? `<span>${escapeHtml(docLabel)}</span>` : ''}
               ${it.batchNo ? `<span>وجبة: ${escapeHtml(it.batchNo)}</span>` : ''}
               ${it.expiryDate ? `<span>نفاذ: ${fmtDateAr(it.expiryDate)}</span>` : ''}
+              ${it.allocatedTotal !== undefined && Number(it.allocatedTotal) === 0 && Number(it.receivedQty) > 0 ? '<span class="badge b-warn">📦 بالمخزن — بانتظار التحصيص</span>' : ''}
               <span class="badge ${st.cls}">${fmtPct(it.coveragePct)}</span>
             </div>
           </div>
@@ -1789,15 +1803,16 @@
         <div id="mob-quick-search-results" style="margin-top:8px;"></div>
       </section>
 
-      <section class="home-panel" id="mob-panel-recent30" aria-label="آخر المواد المستلمة خلال 30 يوماً">
+      <section class="home-panel" id="mob-panel-recent30" aria-label="آخر المواد المستلمة">
         <div class="home-panel-head">
           <div class="home-panel-title">
             <span>📦</span>
-            <span>آخر المواد المستلمة (آخر 30 يوماً)</span>
+            <span>${isFallbackRecent ? 'أحدث المواد المُدخلة بالمخزن' : 'آخر المواد المستلمة (آخر 30 يوماً)'}</span>
           </div>
           <span class="badge b-teal">${fmtNum(recentAll.length)} مادة • الأحدث أولاً</span>
         </div>
         <div class="home-panel-body">
+          ${isFallbackRecent ? '<div style="font-size:11.5px;color:var(--muted);margin-bottom:8px;padding:6px 9px;background:var(--surface-2);border-radius:10px;">لم ترد مستندات بتاريخ آخر 30 يوماً — يتم عرض أحدث المستندات المُدخلة.</div>' : ''}
           ${recentHtml}
           ${moreRecentBtn}
         </div>
@@ -2349,7 +2364,9 @@
             </tbody>
           </table>
         </div>
-      ` : '<div class="sub-item" style="color:var(--muted);">لا توجد تحصيصات مسجلة لهذه المادة.</div>'}
+      ` : (Number(m.receivedQty || 0) > 0
+        ? `<div class="sub-item" style="color:var(--warn);font-weight:700;">📦 المادة مُدخلة في مخزن القسم (${fmtNum(m.receivedQty)} ${escapeHtml(m.unit || '')}) وبانتظار التحصيص على المؤسسات.</div>`
+        : '<div class="sub-item" style="color:var(--muted);">لا توجد تحصيصات مسجلة لهذه المادة.</div>')}
     `;
     const wtBtn = body.querySelector('#mob-watch-toggle');
     if (wtBtn) {
@@ -3136,7 +3153,7 @@
         <strong>⚠ تنويه وإخلاء مسؤولية مهم:</strong><br>${escapeHtml(ABOUT_DISCLAIMER_FULL)}
       </div>
       <div style="background:var(--surface-2);border:1px solid var(--border);border-radius:12px;padding:12px;font-size:12.5px;line-height:1.75;margin-bottom:10px;">
-        <div style="font-weight:900;margin-bottom:4px;">حول التطبيق — الإصدار <span dir="ltr">v2.27.0</span></div>
+        <div style="font-weight:900;margin-bottom:4px;">حول التطبيق — الإصدار <span dir="ltr">v2.27.4</span></div>
         <div style="color:var(--muted);">منصة قراءة فقط لمتابعة مؤشرات ومواقف الأدوية والمستلزمات الصحية بشكل ميسّر بعد اعتماد الحساب من إدارة النظام.</div>
       </div>
       <details open style="background:var(--surface-2);border:1px solid var(--border);border-radius:12px;padding:10px 12px;font-size:12.5px;line-height:1.75;margin-bottom:10px;">
